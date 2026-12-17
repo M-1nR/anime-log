@@ -250,6 +250,10 @@ function buildSeasons() {
 }
 // 年のみのキー("2024")かどうか
 const isYearKey = (k) => typeof k === "string" && /^\d{4}$/.test(k);
+// 年のみ指定("2025")は4クールに展開してAnnictへ渡す（"2025"単独は500になるため）
+function seasonsToQuery(key) {
+  return isYearKey(key) ? ["winter","spring","summer","autumn"].map(n => `${key}-${n}`) : [key];
+}
 // 絞り込みスコープ(selected)に、対象クールキー(target)が含まれるか。年指定は配下の全クールを含む
 function seasonMatches(target, selected) {
   if (target === selected) return true;
@@ -311,13 +315,13 @@ function pickRestImage(images) {
 // 選択クールが属する年の全クールを返す
 // 選択クールの視聴状態を取得するクエリ
 const Q_SEASON_WITH_LIB = `
-query($season:String!, $after:String){
+query($seasons:[String!]!, $after:String){
   viewer{
     libraryEntries(states:[WATCHING, WATCHED], first:2000){
       nodes{ work{ annictId } }
     }
   }
-  searchWorks(seasons:[$season], orderBy:{field:WATCHERS_COUNT,direction:DESC}, first:100, after:$after){
+  searchWorks(seasons:$seasons, orderBy:{field:WATCHERS_COUNT,direction:DESC}, first:100, after:$after){
     pageInfo{ hasNextPage endCursor }
     nodes{
       annictId title seasonName seasonYear media
@@ -910,7 +914,7 @@ function App() {
     setHasNextPage(false);
     setEndCursor(null);
     try {
-      const d = await gqlFetch(tok, Q_SEASON_WITH_LIB, { season: s, after: null });
+      const d = await gqlFetch(tok, Q_SEASON_WITH_LIB, { seasons: seasonsToQuery(s), after: null });
       const libIds = new Set(
         (d.viewer?.libraryEntries?.nodes ?? []).map(n => String(n.work.annictId))
       );
@@ -941,7 +945,7 @@ function App() {
     if (!token || !endCursor || loading) return;
     setLoading(true);
     try {
-      const d = await gqlFetch(token, Q_SEASON_WITH_LIB, { season, after: endCursor });
+      const d = await gqlFetch(token, Q_SEASON_WITH_LIB, { seasons: seasonsToQuery(season), after: endCursor });
       const libIds = new Set(
         (d.viewer?.libraryEntries?.nodes ?? []).map(n => String(n.work.annictId))
       );

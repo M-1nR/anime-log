@@ -331,6 +331,23 @@ query($seasons:[String!]!, $after:String){
   }
 }`;
 
+// 自分のライブラリ（視聴中/視聴済み）を指定クール/年で直接取得するクエリ
+const Q_LIBRARY_BY_SEASON = `
+query($seasons:[String!], $after:String){
+  viewer{
+    libraryEntries(states:[WATCHING, WATCHED], seasons:$seasons, first:100, after:$after){
+      pageInfo{ hasNextPage endCursor }
+      nodes{
+        work{
+          annictId title seasonName seasonYear media
+          image{ recommendedImageUrl }
+          officialSiteUrl twitterUsername
+        }
+      }
+    }
+  }
+}`;
+
 // タイトル検索クエリ（手動追加用）
 const Q_SEARCH_WORKS = `
 query($title:String!){
@@ -967,15 +984,52 @@ function App() {
     if (token) { setItems({}); fetchSeason(token, season); }
   }, [token, season]);
 
-  // 「視聴済み」で絞り込み中は、取りこぼしを防ぐため残りのページを自動で最後まで読み込む
+  // 通年で「視聴済み」絞り込み中は、自分のライブラリを年で直接取得して取りこぼしを防ぐ
+  // （searchWorksの視聴者数順100件に入らない視聴済み作品も取得できる）
+  const watchedLoadedKey = useRef(null);
+  useEffect(() => {
+    if (filterWatched !== "watched" || !token || !isYearKey(season)) return; // 通年のときだけライブラリ直接取得
+    const key = `${token.slice(-6)}|${season}`;
+    if (watchedLoadedKey.current === key) return;
+    watchedLoadedKey.current = key;
+    (async () => {
+      setLoading(true);
+      try {
+        let after = null, nodes = [];
+        for (let page = 0; page < 20; page++) {
+          const d = await gqlFetch(token, Q_LIBRARY_BY_SEASON, { seasons: seasonsToQuery(season), after });
+          const conn = d?.viewer?.libraryEntries;
+          nodes = nodes.concat((conn?.nodes ?? []).map(n => n.work).filter(Boolean));
+          if (!conn?.pageInfo?.hasNextPage) break;
+          after = conn.pageInfo.endCursor;
+        }
+        const libIds = new Set(nodes.map(w => String(w.annictId)));
+        const fresh = await buildAndSetItems(token, nodes, libIds, {}, season);
+        const merged = mergeSaved(fresh, loadSaved(), season);
+        enrichImages(merged);
+        // 既に表示中の作品は上書きせず、足りない作品だけ追加する
+        setItems(prev => {
+          const next = { ...prev };
+          for (const id in merged) if (!next[id]) next[id] = merged[id];
+          return next;
+        });
+        showToast(`視聴済み ${nodes.length} 件を取得しました`, "ok");
+      } catch (e) {
+        watchedLoadedKey.current = null; // 失敗時は再選択で再試行できるように戻す
+        showToast(e.message, "err");
+      } finally { setLoading(false); }
+    })();
+  }, [filterWatched, token, season]);
+
+  // 単一クールで「視聴済み」絞り込み中は、残りのページを自動で最後まで読み込む
   // （同じカーソルで再試行しないよう記録し、エラー時の無限ループを防ぐ）
   const autoMoreCursor = useRef(null);
   useEffect(() => {
-    if (filterWatched !== "watched" || !token || !hasNextPage || loading || !endCursor) return;
+    if (filterWatched !== "watched" || isYearKey(season) || !token || !hasNextPage || loading || !endCursor) return;
     if (autoMoreCursor.current === endCursor) return;
     autoMoreCursor.current = endCursor;
     fetchMore();
-  }, [filterWatched, token, hasNextPage, loading, endCursor, fetchMore]);
+  }, [filterWatched, season, token, hasNextPage, loading, endCursor, fetchMore]);
 
   // updatedAtはユーザー操作による更新時刻。サーバー同期時にどちらのデータが新しいか判定するために使う
   const updateItem = (id, patch) =>

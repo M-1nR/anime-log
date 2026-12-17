@@ -967,6 +967,16 @@ function App() {
     if (token) { setItems({}); fetchSeason(token, season); }
   }, [token, season]);
 
+  // 「視聴済み」で絞り込み中は、取りこぼしを防ぐため残りのページを自動で最後まで読み込む
+  // （同じカーソルで再試行しないよう記録し、エラー時の無限ループを防ぐ）
+  const autoMoreCursor = useRef(null);
+  useEffect(() => {
+    if (filterWatched !== "watched" || !token || !hasNextPage || loading || !endCursor) return;
+    if (autoMoreCursor.current === endCursor) return;
+    autoMoreCursor.current = endCursor;
+    fetchMore();
+  }, [filterWatched, token, hasNextPage, loading, endCursor, fetchMore]);
+
   // updatedAtはユーザー操作による更新時刻。サーバー同期時にどちらのデータが新しいか判定するために使う
   const updateItem = (id, patch) =>
     setItems(prev => ({ ...prev, [id]: { ...prev[id], ...patch, updatedAt: Date.now() } }));

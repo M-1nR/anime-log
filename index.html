@@ -984,11 +984,11 @@ function App() {
     if (token) { setItems({}); fetchSeason(token, season); }
   }, [token, season]);
 
-  // 「視聴済み」で絞り込み中は、自分のライブラリをクール/年で直接取得して取りこぼしを防ぐ
+  // 通年で「視聴済み」絞り込み中は、自分のライブラリを年で直接取得して取りこぼしを防ぐ
   // （searchWorksの視聴者数順100件に入らない視聴済み作品も取得できる）
   const watchedLoadedKey = useRef(null);
   useEffect(() => {
-    if (filterWatched !== "watched" || !token) return;
+    if (filterWatched !== "watched" || !token || !isYearKey(season)) return; // 通年のときだけライブラリ直接取得
     const key = `${token.slice(-6)}|${season}`;
     if (watchedLoadedKey.current === key) return;
     watchedLoadedKey.current = key;
@@ -1020,6 +1020,16 @@ function App() {
       } finally { setLoading(false); }
     })();
   }, [filterWatched, token, season]);
+
+  // 単一クールで「視聴済み」絞り込み中は、残りのページを自動で最後まで読み込む
+  // （同じカーソルで再試行しないよう記録し、エラー時の無限ループを防ぐ）
+  const autoMoreCursor = useRef(null);
+  useEffect(() => {
+    if (filterWatched !== "watched" || isYearKey(season) || !token || !hasNextPage || loading || !endCursor) return;
+    if (autoMoreCursor.current === endCursor) return;
+    autoMoreCursor.current = endCursor;
+    fetchMore();
+  }, [filterWatched, season, token, hasNextPage, loading, endCursor, fetchMore]);
 
   // updatedAtはユーザー操作による更新時刻。サーバー同期時にどちらのデータが新しいか判定するために使う
   const updateItem = (id, patch) =>

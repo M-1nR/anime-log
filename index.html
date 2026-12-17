@@ -250,6 +250,12 @@ function buildSeasons() {
 }
 // 年のみのキー("2024")かどうか
 const isYearKey = (k) => typeof k === "string" && /^\d{4}$/.test(k);
+// 画像ファイル名用の日付 YYMMDD（ローカル時間）
+function todayYYMMDD() {
+  const d = new Date();
+  const p = n => String(n).padStart(2, "0");
+  return `${String(d.getFullYear()).slice(2)}${p(d.getMonth() + 1)}${p(d.getDate())}`;
+}
 // 年のみ指定("2025")は4クールに展開してAnnictへ渡す（"2025"単独は500になるため）
 function seasonsToQuery(key) {
   return isYearKey(key) ? ["winter","spring","summer","autumn"].map(n => `${key}-${n}`) : [key];
@@ -1302,7 +1308,7 @@ function App() {
     // プレビューを表示（ダウンロードはユーザーが判断）
     const images = canvases.map(({ canvas, page }) => {
       const suffix = canvases.length > 1 ? `_${page}` : "";
-      return { name: `animelog_${season}${suffix}.png`, dataUrl: canvas.toDataURL("image/png") };
+      return { name: `animelog_${season}${suffix}_${todayYYMMDD()}.png`, dataUrl: canvas.toDataURL("image/png") };
     });
     setPreviewImages(images);
     showToast("プレビューを生成しました", "ok");
@@ -1436,7 +1442,7 @@ function App() {
     }
 
     // プレビューを表示（ダウンロードはユーザーが判断）
-    setPreviewImages([{ name: "animelog_tier.png", dataUrl: canvas.toDataURL("image/png") }]);
+    setPreviewImages([{ name: `animelog_tier_${todayYYMMDD()}.png`, dataUrl: canvas.toDataURL("image/png") }]);
     showToast("プレビューを生成しました", "ok");
   };
 

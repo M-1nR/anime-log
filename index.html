@@ -235,7 +235,28 @@ function buildSeasons() {
     // 念のため無限ループ防止
     if (year < LIMIT_YEAR - 1) break;
   }
-  return list;
+  // 各年の先頭に「通年」オプション（値は "2024" のように年のみ。Annictの seasons は年単位指定に対応）を挿入
+  const withYears = [];
+  let lastYear = null;
+  for (const s of list) {
+    const y = s.value.split("-")[0];
+    if (y !== lastYear) {
+      withYears.push({ value: y, label: `${y}年 通年` });
+      lastYear = y;
+    }
+    withYears.push(s);
+  }
+  return withYears;
+}
+// 年のみのキー("2024")かどうか
+const isYearKey = (k) => typeof k === "string" && /^\d{4}$/.test(k);
+// 絞り込みスコープ(selected)に、対象クールキー(target)が含まれるか。年指定は配下の全クールを含む
+function seasonMatches(target, selected) {
+  if (target === selected) return true;
+  if (typeof target !== "string" || typeof selected !== "string") return false;
+  if (isYearKey(selected)) return target.split("-")[0] === selected;
+  if (isYearKey(target)) return selected.split("-")[0] === target;
+  return false;
 }
 const SEASONS = buildSeasons();
 const CURRENT_SEASON = (() => {
@@ -247,6 +268,7 @@ const SEASON_KANJI = { spring:"春", summer:"夏", autumn:"秋", winter:"冬" };
 function shortSeasonLabel(seasonKey) {
   if (!seasonKey) return null;
   const [y, name] = seasonKey.split("-");
+  if (isYearKey(seasonKey)) return `'${y.slice(2)}年`;
   const kanji = SEASON_KANJI[name];
   return (y && kanji) ? `'${y.slice(2)}${kanji}` : seasonKey;
 }
@@ -324,6 +346,10 @@ function pickImage(image) {
 }
 
 function workToItem(w, watched = false, homeSeason = null) {
+  // 年単位で開いている場合は、作品自身のクールを感想スロットに紐付ける
+  if (isYearKey(homeSeason) && w.seasonYear && w.seasonName) {
+    homeSeason = `${w.seasonYear}-${String(w.seasonName).toLowerCase()}`;
+  }
   return {
     id: String(w.annictId), title: w.title,
     season: w.seasonYear ? `${w.seasonYear}年${SEASON_NAMES[w.seasonName] ?? ""}` : "",
@@ -393,7 +419,7 @@ function mergeSaved(items, saved, currentSeason) {
   for (const id in saved) {
     if (saved[id]._manual && !next[id]) {
       const seasons = getAddedSeasons(saved[id]);
-      if (seasons == null || seasons.includes(currentSeason)) {
+      if (seasons == null || seasons.some(s => seasonMatches(s, currentSeason))) {
         next[id] = { ...saved[id], id, ...normalizeSlots(saved[id]) };
       }
     }
@@ -427,7 +453,8 @@ function AnimeCard({ item, index, onChange, currentSeason }) {
     ? item.slotSeasons : comments.map(() => null);
   // 選択中の感想/評価スロット。今開いているクールに紐付くスロットがあればそれを、無ければ最新（末尾）のスロットを開く
   const [ci, setCi] = useState(() => {
-    const matchIdx = slotSeasons.indexOf(currentSeason);
+    let matchIdx = -1;
+    slotSeasons.forEach((s, i) => { if (seasonMatches(s, currentSeason)) matchIdx = i; });
     return matchIdx !== -1 ? matchIdx : Math.max(0, comments.length - 1);
   });
   const idx = Math.min(ci, comments.length - 1);

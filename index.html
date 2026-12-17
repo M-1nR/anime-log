@@ -89,7 +89,7 @@ input,textarea,select,button{font-family:'Noto Sans JP',sans-serif;}
 /* 統計 */
 .stats{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px;}
 .stat-pill{display:flex;align-items:center;gap:6px;background:var(--surface);border:1px solid var(--border);border-radius:20px;padding:5px 12px;font-size:12px;font-weight:500;box-shadow:0 1px 3px rgba(0,0,0,.06);}
-.stat-badge{width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:900;}
+.stat-badge{width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:900;line-height:1;font-family:'Helvetica Neue',Arial,sans-serif;}
 
 /* 保存バー */
 .save-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--gold-bg);border:1px solid #e6c84a;border-radius:10px;padding:10px 16px;margin-bottom:20px;}
@@ -472,6 +472,13 @@ function AnimeCard({ item, index, onChange, currentSeason }) {
   const ratings  = (item.ratings  && item.ratings.length  > 0) ? item.ratings  : [""];
   const slotSeasons = (item.slotSeasons && item.slotSeasons.length === comments.length)
     ? item.slotSeasons : comments.map(() => null);
+  // 表示用のクール: 旧データでクール未記録の先頭スロットは、作品自身の放送クール(例:"2026年春")で表示する（保存データは変えない）
+  const homeKey = (() => {
+    const m = /^(\d{4})年(春|夏|秋|冬)$/.exec(item.season || "");
+    const en = m && Object.keys(SEASON_KANJI).find(k => SEASON_KANJI[k] === m[2]);
+    return en ? `${m[1]}-${en}` : null;
+  })();
+  const shownSeasons = slotSeasons.map((sv, i) => sv || (i === 0 ? homeKey : null));
   // 選択中の感想/評価スロット。今開いているクールに紐付くスロットがあればそれを、無ければ最新（末尾）のスロットを開く
   const [ci, setCi] = useState(() => {
     let matchIdx = -1;
@@ -539,8 +546,8 @@ function AnimeCard({ item, index, onChange, currentSeason }) {
           <span class="ctab-label">感想</span>
           ${comments.map((_, i) => html`
             <button key=${i} class=${`ctab${i === idx ? " active" : ""}`}
-              title=${slotSeasons[i] ? (SEASON_FULL_LABEL[slotSeasons[i]] ?? slotSeasons[i]) : `感想 ${i + 1}`}
-              onClick=${() => setCi(i)}>${slotSeasons[i] ? shortSeasonLabel(slotSeasons[i]) : (i + 1)}</button>
+              title=${shownSeasons[i] ? (SEASON_FULL_LABEL[shownSeasons[i]] ?? shownSeasons[i]) : `感想 ${i + 1}`}
+              onClick=${() => setCi(i)}>${shownSeasons[i] ? shortSeasonLabel(shownSeasons[i]) : (i + 1)}</button>
           `)}
           <button class="ctab" title="感想スロットを追加（年間アニメのクール別感想・評価などに）"
             onClick=${() => {
@@ -559,7 +566,7 @@ function AnimeCard({ item, index, onChange, currentSeason }) {
           `}
         </div>
         <textarea class="comment-area"
-          placeholder=${slotSeasons[idx] ? `感想（${SEASON_FULL_LABEL[slotSeasons[idx]] ?? slotSeasons[idx]}）…` : (comments.length > 1 ? `感想 ${idx + 1}…` : "感想・メモ…")}
+          placeholder=${shownSeasons[idx] ? `感想（${SEASON_FULL_LABEL[shownSeasons[idx]] ?? shownSeasons[idx]}）…` : (comments.length > 1 ? `感想 ${idx + 1}…` : "感想・メモ…")}
           value=${comments[idx] ?? ""}
           onChange=${e => setComment(e.target.value)}>
         </textarea>
@@ -1378,10 +1385,11 @@ function App() {
       ctx.fillStyle = rc.text;
       ctx.font = `bold ${tier.id.length > 1 ? 22 : 26}px 'Helvetica Neue', Arial, sans-serif`;
       ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(tier.id, PAD + ROW_LABEL_W / 2, curY + tier.rowH / 2);
-      ctx.textAlign = "left";
+      // "middle"基準だと大文字が下に寄るため、実際の字形の高さで縦中央を計算する
       ctx.textBaseline = "alphabetic";
+      const tm = ctx.measureText(tier.id);
+      ctx.fillText(tier.id, PAD + ROW_LABEL_W / 2, curY + tier.rowH / 2 + (tm.actualBoundingBoxAscent - tm.actualBoundingBoxDescent) / 2);
+      ctx.textAlign = "left";
 
       ctx.fillStyle = "#ffffff";
       ctx.beginPath();

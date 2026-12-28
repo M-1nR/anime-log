@@ -8,6 +8,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/htm/3.1.1/htm.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.6/Sortable.min.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&family=Noto+Serif+JP:wght@700&display=swap" rel="stylesheet"/>
 <style>
@@ -171,6 +172,18 @@ input,textarea,select,button{font-family:'Noto Sans JP',sans-serif;}
 .modal p{font-size:13px;color:var(--text-sub);margin-bottom:12px;}
 .modal textarea{width:100%;height:160px;background:var(--surface2);border:1.5px solid var(--border);border-radius:8px;padding:10px;color:var(--text);font-size:12px;font-family:monospace;outline:none;resize:none;}
 .modal textarea:focus{border-color:var(--accent);}
+/* Tier表の並べ替え */
+.tier-row{display:flex;gap:6px;margin-bottom:8px;}
+.tier-row-label{width:40px;flex-shrink:0;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:17px;font-weight:700;}
+.tier-list{flex:1;min-width:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(62px,1fr));gap:6px;padding:6px;border:1px solid var(--border);border-radius:8px;}
+.tier-item{position:relative;aspect-ratio:94/132;border-radius:6px;overflow:hidden;background:var(--surface2);cursor:grab;
+  user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:manipulation;}
+.tier-item:focus-visible{outline:3px solid var(--accent);outline-offset:1px;}
+.tier-item img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;}
+.tier-item span{position:absolute;left:0;right:0;bottom:0;padding:2px 3px;background:rgba(0,0,0,.82);color:#fff;font-size:10px;font-weight:700;line-height:1.3;text-align:center;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;word-break:break-all;}
+.tier-item-ghost{opacity:.35;}
+.tier-item-drag{box-shadow:0 6px 18px rgba(0,0,0,.4);opacity:.95!important;}
 .modal-btns{display:flex;gap:8px;margin-top:12px;justify-content:flex-end;}
 
 /* スクロールバー */
@@ -443,6 +456,62 @@ function repRating(item) {
   const ratings = item?.ratings ?? [];
   return ratings.length > 0 ? (ratings[ratings.length - 1] ?? "") : "";
 }
+// ── Tier表の段内の順番 ──
+// item.tierOrder = { rating, pos }。posが小さいほど左（＝評価が高い）。
+// 順番を付けた時の評価も記録し、評価が変わったら無効（未設定＝段の右端）として扱う
+function tierPos(item) {
+  const o = item?.tierOrder;
+  return o && o.rating === repRating(item) && Number.isFinite(o.pos) ? o.pos : null;
+}
+// 順番を付けた作品を左から並べ、未設定の作品は元の並びのまま右側に置く
+function sortInTier(list) {
+  return list
+    .map((item, i) => ({ item, i, pos: tierPos(item) ?? Infinity }))
+    .sort((a, b) => (a.pos === b.pos ? a.i - b.i : a.pos - b.pos))
+    .map(x => x.item);
+}
+// 並べ替え後の段の作品列から、posを変更すべき作品だけを { id: pos } で返す
+// 相対順が保たれている作品のposは維持し、動いた作品だけ前後の間の値にする
+// （1クールだけを表示して並べ替えても、表示外の作品との順番が崩れないようにするため）
+function assignTierPositions(ordered) {
+  const pos = ordered.map(tierPos);
+  // posが左から厳密に増加する最長の部分列 = 動かさなくてよい作品
+  const len = [], prev = [];
+  let best = -1;
+  pos.forEach((p, i) => {
+    if (p === null) return;
+    len[i] = 1; prev[i] = -1;
+    for (let j = 0; j < i; j++) {
+      if (pos[j] !== null && pos[j] < p && len[j] + 1 > len[i]) { len[i] = len[j] + 1; prev[i] = j; }
+    }
+    if (best < 0 || len[i] > len[best]) best = i;
+  });
+  const next = ordered.map(() => null);
+  for (let i = best; i >= 0; i = prev[i]) next[i] = pos[i];
+
+  for (let i = 0; i < next.length; i++) {
+    if (next[i] !== null) continue;
+    let end = i;
+    while (end < next.length && next[end] === null) end++;
+    const n = end - i;
+    const lo = i > 0 ? next[i - 1] : null;
+    const hi = end < next.length ? next[end] : null;
+    for (let k = 0; k < n; k++) {
+      next[i + k] = lo !== null && hi !== null ? lo + (hi - lo) * (k + 1) / (n + 1)
+                  : hi !== null ? hi - (n - k)
+                  : (lo ?? -1) + k + 1;
+    }
+    i = end - 1;
+  }
+  // 同じ隙間への挿入を繰り返して小数の精度が尽きたら、段全体を振り直す
+  const ok = next.every((p, i) => i === 0 || p - next[i - 1] > 1e-9);
+  const out = {};
+  ordered.forEach((x, i) => {
+    const p = ok ? next[i] : i;
+    if (p !== pos[i]) out[x.id] = p;
+  });
+  return out;
+}
 // 手動追加アイテムが「表示対象クール」として記録しているクール一覧を取得
 // 旧形式(addedSeason単数)からの移行にも対応。null = スコープ情報なし(旧データ)＝常に表示
 function getAddedSeasons(saved) {
@@ -461,7 +530,7 @@ function mergeSaved(items, saved, currentSeason) {
       next[id] = { ...items[id], ...s, id, ...normalizeSlots(s) };
     } else {
       // 通常アイテム: watched はAPIから取得、rating/commentのみ復元
-      next[id] = { ...items[id], ...(s ? normalizeSlots(s) : {}), watched: items[id].watched === true };
+      next[id] = { ...items[id], ...(s ? { ...normalizeSlots(s), tierOrder: s.tierOrder } : {}), watched: items[id].watched === true };
     }
   }
   // APIにない手動追加アイテムをsavedから復元（idを保証）
@@ -480,18 +549,73 @@ function mergeSaved(items, saved, currentSeason) {
 function extractSaveable(items) {
   const out = {};
   for (const id in items) {
-    const { ratings, comments, slotSeasons, _manual, title, season, image, site, twitter, media, watched, addedSeasons, updatedAt } = items[id];
+    const { ratings, comments, slotSeasons, _manual, title, season, image, site, twitter, media, watched, addedSeasons, tierOrder, updatedAt } = items[id];
     if (_manual) {
       // 手動追加アイテムは作品情報ごと保存（idも含める）
       out[id] = { id, ratings: ratings ?? [""], comments: comments ?? [""], slotSeasons: slotSeasons ?? [null],
-                  _manual: true, addedSeasons, updatedAt,
+                  _manual: true, addedSeasons, tierOrder, updatedAt,
                   title, season, image, site, twitter, media, watched: watched === true };
     } else if (hasAnyRating(ratings) || hasAnyComment(comments)) {
-      out[id] = { ratings, comments, slotSeasons, updatedAt };
+      out[id] = { ratings, comments, slotSeasons, tierOrder, updatedAt };
     }
     // 評価も感想もない通常アイテムは保存しない（削除を効かせる）
   }
   return out;
+}
+
+// ── TierEditRow: Tier表の1段（段内でのみ並べ替え可能） ───────────────────
+
+function TierEditRow({ tier, list, onMove }) {
+  const listRef = useRef(null);
+  const moveRef = useRef(onMove);
+  moveRef.current = onMove; // Sortableのコールバックから常に最新の処理を呼ぶ
+
+  useEffect(() => {
+    if (!window.Sortable) return; // CDN読み込み失敗時も矢印キーでの並べ替えは使える
+    const sortable = window.Sortable.create(listRef.current, {
+      group: `tier-${tier.id}`, // 段ごとに別グループ = 段をまたぐ移動は不可
+      draggable: ".tier-item",
+      animation: 150,
+      // タッチは長押しで開始（すぐ動かした場合は通常のスクロールになる）
+      delay: 200, delayOnTouchOnly: true, touchStartThreshold: 5,
+      forceFallback: true, fallbackOnBody: true, fallbackTolerance: 4,
+      ghostClass: "tier-item-ghost", dragClass: "tier-item-drag",
+      onEnd: ({ item, from, oldDraggableIndex: a, newDraggableIndex: b }) => {
+        if (a === b) return;
+        // DOMの並びはReactが管理するため、Sortableが動かした要素を元に戻してからstateを更新する
+        from.removeChild(item);
+        from.insertBefore(item, from.children[a] ?? null);
+        moveRef.current(a, b);
+      },
+    });
+    return () => sortable.destroy();
+  }, []);
+
+  const onKeyDown = (e, i) => {
+    const to = e.key === "ArrowLeft" ? i - 1 : e.key === "ArrowRight" ? i + 1 : -1;
+    if (to < 0 || to >= list.length) return;
+    e.preventDefault();
+    const el = e.currentTarget;
+    onMove(i, to);
+    setTimeout(() => el.focus(), 0); // 要素の移動でフォーカスが外れるため戻す
+  };
+
+  return html`
+    <div class="tier-row">
+      <div class="tier-row-label" style=${{ background: tier.bg, color: tier.text }}>${tier.label}</div>
+      <div class="tier-list" ref=${listRef}>
+        ${list.map((x, i) => html`
+          <div key=${x.id} class="tier-item" title=${x.title} tabIndex="0"
+            aria-label=${`${x.title}（${tier.label}の${i + 1}番目。左右の矢印キーで移動）`}
+            onKeyDown=${e => onKeyDown(e, i)}
+            onContextMenu=${e => e.preventDefault()}>
+            ${x.image && html`<img key=${x.image} src=${x.image} alt="" onError=${e => { e.target.style.display = "none"; }} />`}
+            <span>${x.title}</span>
+          </div>
+        `)}
+      </div>
+    </div>
+  `;
 }
 
 // ── AnimeCard ──────────────────────────────────────────────────────────────
@@ -846,6 +970,8 @@ function App() {
 
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [previewImages,  setPreviewImages]  = useState(null); // [{name, dataUrl}] | null
+  const [showTierEditor, setShowTierEditor] = useState(false);
+  const tierOverlayDown = useRef(false); // 背景で押し始めたクリックか（ドラッグの終点が背景でも閉じないため）
   const [showAddSearch,  setShowAddSearch]  = useState(false);
   const [addQuery,       setAddQuery]       = useState("");
   const [addResults,     setAddResults]     = useState([]);
@@ -1116,6 +1242,21 @@ function App() {
   // updatedAtはユーザー操作による更新時刻。サーバー同期時にどちらのデータが新しいか判定するために使う
   const updateItem = (id, patch) =>
     setItems(prev => ({ ...prev, [id]: { ...prev[id], ...patch, updatedAt: Date.now() } }));
+
+  // Tier表: 段内でfrom番目の作品をto番目へ移動して順番を保存（自動保存・同期に載る）
+  const moveInTier = (rating, list, from, to) => {
+    const ordered = list.slice();
+    ordered.splice(to, 0, ordered.splice(from, 1)[0]);
+    const changed = assignTierPositions(ordered);
+    const now = Date.now();
+    setItems(prev => {
+      const next = { ...prev };
+      for (const id in changed) {
+        if (next[id]) next[id] = { ...next[id], tierOrder: { rating, pos: changed[id] }, updatedAt: now };
+      }
+      return next;
+    });
+  };
 
   // 手動追加: タイトル検索
   const doAddSearch = async () => {
@@ -1389,7 +1530,6 @@ function App() {
   const exportTierImage = async () => {
     const rated = visible.filter(x => repRating(x) !== "");
     if (rated.length === 0) { showToast("評価済みの作品がありません", "err"); return; }
-    setShowExportMenu(false);
     showToast(`Tier表を生成中… (${rated.length}件)`, "info", 60000);
 
     // 全作品共通の枠サイズ（Annictの画像に多い縦長ポスター比率。1段に8作品並ぶ幅）
@@ -1424,7 +1564,7 @@ function App() {
     const COLS = Math.floor((FLOW_W + GAP) / (THUMB_W + GAP));
 
     const tierRows = tiers.map(r => {
-      const items = rated.filter(x => repRating(x) === r.id);
+      const items = sortInTier(rated.filter(x => repRating(x) === r.id));
       const placed = items.map((item, i) => ({
         item, x: (i % COLS) * (THUMB_W + GAP), line: Math.floor(i / COLS),
       }));
@@ -1688,7 +1828,11 @@ function App() {
                   cursor:"pointer", fontSize:"13px", color:"var(--text)",
                   fontFamily:"'Noto Sans JP',sans-serif", fontWeight:"500"
                 }}
-                  onClick=${exportTierImage}
+                  onClick=${() => {
+                    setShowExportMenu(false);
+                    if (visible.some(x => repRating(x) !== "")) setShowTierEditor(true);
+                    else showToast("評価済みの作品がありません", "err");
+                  }}
                   onMouseEnter=${e => e.target.style.background="var(--surface2)"}
                   onMouseLeave=${e => e.target.style.background="transparent"}
                 >🏆 Tier表形式</button>
@@ -1845,6 +1989,29 @@ function App() {
         </div>
       `}
 
+      ${showTierEditor && html`
+        <div class="overlay"
+          onPointerDown=${e => { tierOverlayDown.current = e.target === e.currentTarget; }}
+          onClick=${e => { if (e.target === e.currentTarget && tierOverlayDown.current) setShowTierEditor(false); }}>
+          <div class="modal" style=${{ maxWidth:"760px", maxHeight:"85vh", display:"flex", flexDirection:"column" }}>
+            <h3>🏆 Tier表の並べ替え</h3>
+            <p>同じ段の中で、左ほど高い評価になるように並べ替えられます（スマホは長押しして移動）。順番は自動保存されます。</p>
+            <div style=${{ overflowY:"auto", flex:1, minHeight:0 }}>
+              ${RATINGS.map(r => {
+                const list = sortInTier(visible.filter(x => repRating(x) === r.id));
+                return list.length > 0 && html`
+                  <${TierEditRow} key=${r.id} tier=${r} list=${list}
+                    onMove=${(from, to) => moveInTier(r.id, list, from, to)} />`;
+              })}
+            </div>
+            <div class="modal-btns">
+              <button class="btn btn-ghost btn-sm" onClick=${() => setShowTierEditor(false)}>閉じる</button>
+              <button class="btn btn-gold btn-sm" onClick=${exportTierImage}>🖼 画像を作成</button>
+            </div>
+          </div>
+        </div>
+      `}
+
       ${previewImages && html`
         <div class="overlay" onClick=${() => setPreviewImages(null)}>
           <div class="modal" style=${{ maxWidth:"720px", maxHeight:"85vh", display:"flex", flexDirection:"column" }} onClick=${e => e.stopPropagation()}>
@@ -1866,6 +2033,7 @@ function App() {
                   if (previewImages.length > 1) await new Promise(r => setTimeout(r, 400));
                 }
                 setPreviewImages(null);
+                setShowTierEditor(false);
                 showToast(previewImages.length > 1 ? `${previewImages.length}枚を保存しました` : "画像を保存しました", "ok");
               }}>⬇ ダウンロード</button>
             </div>

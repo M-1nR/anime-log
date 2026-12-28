@@ -181,7 +181,7 @@ input,textarea,select,button{font-family:'Noto Sans JP',sans-serif;}
 .tier-item:focus-visible{outline:3px solid var(--accent);outline-offset:1px;}
 .tier-item img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;}
 .tier-item span{position:absolute;left:0;right:0;bottom:0;padding:2px 3px;background:rgba(0,0,0,.82);color:#fff;font-size:10px;font-weight:700;line-height:1.3;text-align:center;
-  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;word-break:break-all;}
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;word-break:break-all;white-space:pre-line;}
 .tier-scroll{overflow-y:auto;overscroll-behavior:contain;flex:1;min-height:0;}
 .tier-item-ghost{opacity:.35;}
 .tier-item-drag{box-shadow:0 6px 18px rgba(0,0,0,.4);opacity:.95!important;}
@@ -570,7 +570,7 @@ function extractSaveable(items) {
 
 // ── TierEditRow: Tier表の1段（段内でのみ並べ替え可能） ───────────────────
 
-function TierEditRow({ tier, list, hashtags, onMove }) {
+function TierEditRow({ tier, list, labels, onMove }) {
   const listRef = useRef(null);
   const moveRef = useRef(onMove);
   moveRef.current = onMove; // Sortableのコールバックから常に最新の処理を呼ぶ
@@ -617,7 +617,7 @@ function TierEditRow({ tier, list, hashtags, onMove }) {
             onKeyDown=${e => onKeyDown(e, i)}
             onContextMenu=${e => e.preventDefault()}>
             ${x.image && html`<img key=${x.image} src=${x.image} alt="" onError=${e => { e.target.style.display = "none"; }} />`}
-            <span>${tierLabel(x.title, hashtags[x.id]).lines.join("")}</span>
+            <span>${labels[x.id]?.text ?? x.title}</span>
           </div>
         `)}
       </div>
@@ -915,18 +915,79 @@ const TIER_THUMB_W = 94;
 const TIER_LABEL_LINES = 2;
 const tierLabelFont = px => `bold ${px}px 'Helvetica Neue', Arial, sans-serif`;
 const labelMeasureCtx = document.createElement("canvas").getContext("2d");
-function tierLabel(title, hashtag) {
-  const fit = (text, px) => {
+// 文字列を帯に収める。minPxまで文字を小さくしても収まらなければ末尾を省略する
+function fitTierText(text, maxLines, minPx = 11) {
+  let label;
+  for (let px = 11; px >= minPx; px--) {
     labelMeasureCtx.font = tierLabelFont(px);
     // 帯の左右に4pxずつ余白を取る
-    return { ...fitLabelLines(labelMeasureCtx, text, TIER_THUMB_W - 8, TIER_LABEL_LINES), px };
-  };
-  let label = fit(title || "", 11);
-  if (label.truncated && hashtag) {
-    // ハッシュタグは途中で切れないよう、長い場合は文字を小さくする
-    for (let px = 11; label.truncated && px >= 8; px--) label = fit(hashtag, px);
+    label = { ...fitLabelLines(labelMeasureCtx, text, TIER_THUMB_W - 8, maxLines), px };
+    if (!label.truncated) break;
   }
-  return label;
+  return { ...label, text: label.lines.join("") };
+}
+// 1作品だけを見た時のラベル
+function tierLabel(title, hashtag) {
+  const label = fitTierText(title || "", TIER_LABEL_LINES);
+  // ハッシュタグは途中で切れないよう、長い場合は文字を小さくする
+  return label.truncated && hashtag ? fitTierText(hashtag, TIER_LABEL_LINES, 8) : label;
+}
+// 同じシリーズの作品同士で、タイトルの違う部分を取り出す方法（上から順に試す）
+const TIER_DIFFS = [
+  // 全作品に共通する単語を除く: "… 4th season 喪失編" / "… 4th season 奪還編" → "喪失編" / "奪還編"
+  works => {
+    const words = works.map(w => (w.title || "").split(/\s+/).filter(Boolean));
+    return words.map(ws => ws.filter(t => !words.every(o => o.includes(t))).join(" "));
+  },
+  // 空白で区切られていないタイトル: 先頭の共通部分を除く
+  works => {
+    const chars = works.map(w => Array.from(w.title || ""));
+    let n = 0;
+    while (chars.every(c => n < c.length && c[n] === chars[0][n])) n++;
+    // "第2期"や"12話"の途中で切らない
+    while (n > 0 && /[0-9A-Za-z第]/.test(chars[0][n - 1])) n--;
+    return chars.map(c => c.slice(n).join("").trim());
+  },
+  // タイトルでは区別できない: 放送時期
+  works => works.map(w => w.season || ""),
+];
+// 表に載せる全作品のラベルを { id: { lines, px, text } } で返す
+// 長いタイトルの作品が同じ表示になる場合（分割2クールなど）は、2行目に違う部分を表示する
+function tierLabels(works, hashtags) {
+  const out = {}, groups = {};
+  for (const w of works) {
+    const hashtag = hashtags?.[w.id];
+    out[w.id] = tierLabel(w.title, hashtag);
+    const key = hashtag ? `#${hashtag}` : out[w.id].text;
+    (groups[key] ??= []).push(w);
+  }
+  for (const group of Object.values(groups)) {
+    // タイトルが収まっている作品はそのままで区別できるため、収まらない作品と完全に同名の作品だけを対象にする
+    const targets = group.map(w => fitTierText(w.title || "", TIER_LABEL_LINES).truncated
+      || group.some(o => o !== w && o.title === w.title));
+    if (group.length < 2 || !targets.some(Boolean)) continue;
+    let chosen = null;
+    for (const diff of TIER_DIFFS) {
+      const labels = diff(group).map((d, i) => {
+        const w = group[i];
+        if (!targets[i] || !d) return { ...out[w.id], truncated: false };
+        const hashtag = hashtags?.[w.id];
+        // 違う部分にシリーズ名が含まれる場合（"無職転生" と "無職転生Ⅱ"）は重ねて表示しない
+        if (hashtag && d.toLowerCase().startsWith(hashtag.toLowerCase())) return fitTierText(d, TIER_LABEL_LINES, 8);
+        const head = fitTierText(hashtag || w.title, 1, hashtag ? 8 : 11);
+        const tail = fitTierText(d, 1, 8);
+        return {
+          lines: [head.lines[0], tail.lines[0]], px: Math.min(head.px, tail.px),
+          text: `${head.lines[0]}\n${tail.lines[0]}`, truncated: tail.truncated,
+        };
+      });
+      if (new Set(labels.map(l => l.text)).size < labels.length) continue; // まだ同じ表示が残る
+      chosen ??= labels;
+      if (labels.every(l => !l.truncated)) { chosen = labels; break; }
+    }
+    chosen?.forEach((l, i) => { out[group[i].id] = l; });
+  }
+  return out;
 }
 
 // ── サーバー同期（Vercel + Upstash Redis）──────────────────────────────────
@@ -1600,6 +1661,8 @@ function App() {
       ...rated.map(async item => { imgMap[item.id] = await loadImg(item); }),
     ]);
 
+    const labels = tierLabels(rated, hashtags);
+
     // ── Step2: レイアウト計算（同じ大きさの枠を左詰めで折り返し配置）──
     const tiers = RATINGS.filter(r => rated.some(x => repRating(x) === r.id));
     const CANVAS_W = 900;
@@ -1683,7 +1746,7 @@ function App() {
         }
 
         // 画像の下端に黒帯を重ね、白文字でタイトルを表示
-        const label = tierLabel(item.title, hashtags?.[item.id]);
+        const label = labels[item.id];
         ctx.font = tierLabelFont(label.px);
         const bandH = label.lines.length * LABEL_LINE_H + 5;
         const bandY = ty + THUMB_H - bandH;
@@ -1739,6 +1802,7 @@ function App() {
 
   // 並べ替え画面のラベルに使うハッシュタグを取得（失敗時はタイトルの省略表示のまま）
   const tierIds = showTierEditor ? visible.filter(x => repRating(x) !== "").map(x => x.id).sort().join(",") : "";
+  const editorLabels = showTierEditor ? tierLabels(visible.filter(x => repRating(x) !== ""), tierHashtags) : {};
   useEffect(() => {
     if (!tierIds) return;
     let active = true;
@@ -2054,7 +2118,7 @@ function App() {
               ${RATINGS.map(r => {
                 const list = sortInTier(visible.filter(x => repRating(x) === r.id));
                 return list.length > 0 && html`
-                  <${TierEditRow} key=${r.id} tier=${r} list=${list} hashtags=${tierHashtags}
+                  <${TierEditRow} key=${r.id} tier=${r} list=${list} labels=${editorLabels}
                     onMove=${(from, to) => moveInTier(r.id, list, from, to)} />`;
               })}
             </div>

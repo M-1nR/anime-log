@@ -534,7 +534,8 @@ function mergeSaved(items, saved, currentSeason) {
       next[id] = { ...items[id], ...s, id, ...normalizeSlots(s) };
     } else {
       // 通常アイテム: watched はAPIから取得、rating/commentのみ復元
-      next[id] = { ...items[id], ...(s ? { ...normalizeSlots(s), tierOrder: s.tierOrder } : {}), watched: items[id].watched === true };
+      // updatedAtも引き継ぐ（失うと同期時に端末間の新旧を判定できず、古い評価で上書きされる）
+      next[id] = { ...items[id], ...(s ? { ...normalizeSlots(s), tierOrder: s.tierOrder, updatedAt: s.updatedAt } : {}), watched: items[id].watched === true };
     }
   }
   // APIにない手動追加アイテムをsavedから復元（idを保証）
@@ -930,9 +931,13 @@ function tierLabel(title, hashtag) {
 
 // ── サーバー同期（Vercel + Upstash Redis）──────────────────────────────────
 // トークンをキーにユーザーごとのデータを保存/読み込みする
+// 読み込みに失敗した場合はnull（データが無いだけの場合は{}）
 async function serverLoad(token) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000); // 応答がないまま起動が止まるのを防ぐ
   try {
     const r = await fetch("/api/load", {
+      signal: ctrl.signal,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token }),
@@ -942,6 +947,8 @@ async function serverLoad(token) {
     return j?.data ?? null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -991,6 +998,7 @@ function App() {
   const [sortKey,  setSortKey]  = useState("default");
   const [searchQ,  setSearchQ]  = useState("");
   const [savedAt,    setSavedAt]    = useState(null);
+  const [syncFailed, setSyncFailed] = useState(false); // サーバーの保存データを読み込めず、同期を止めている状態
   const [hasNextPage, setHasNextPage] = useState(false);
   const [endCursor,   setEndCursor]   = useState(null);
 
@@ -1006,7 +1014,7 @@ function App() {
 
   const [toast,   setToast]   = useState(null);
   const toastRef  = useRef(null);
-  const tokenRef  = useRef("");        // 保存処理から参照する最新トークン
+  const tokenRef  = useRef("");        // サーバー保存に使うトークン（空の間はサーバーへ保存しない）
   const saveTimer = useRef(null);      // サーバー保存のデバウンス用
 
   const showToast = (msg, type = "info", ms = 2800) => {
@@ -1060,13 +1068,9 @@ function App() {
   const tryConnect = async (tok, silent = false) => {
     try {
       const d = await gqlFetch(tok, Q_ME);
-      setToken(tok);
-      tokenRef.current = tok;
-      setUser(d.viewer);
-      setTokenState("ok");
-      localStorage.setItem(TOKEN_KEY, tok);
-      if (!silent) showToast(`${d.viewer.name} さん、ようこそ！`, "ok");
       // サーバーから保存データを読み込み、localStorageとマージ
+      // 必ずsetTokenより前に行う（setTokenで作品一覧の取得と自動保存が始まるため、
+      // 先に始まると評価が空の一覧でサーバーのデータを上書きしてしまう）
       // 双方に同じ作品のデータがある場合は updatedAt が新しい方を採用する
       // （タイムスタンプが無い旧データ同士はローカルを優先＝直近の編集がサーバー未同期でも消えないようにする）
       const serverData = await serverLoad(tok);
@@ -1078,7 +1082,18 @@ function App() {
           merged[id] = (!s || (l?.updatedAt ?? 0) >= (s?.updatedAt ?? 0)) ? l : s;
         }
         localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-        if (!silent) showToast("サーバーからデータを同期しました", "ok");
+      }
+      // 読み込めなかった時はサーバーへ保存しない（中身を知らないまま上書きすると他端末の評価が消えるため）
+      tokenRef.current = serverData ? tok : "";
+      setToken(tok);
+      setUser(d.viewer);
+      setTokenState("ok");
+      localStorage.setItem(TOKEN_KEY, tok);
+      if (!serverData) {
+        setSyncFailed(true);
+      } else {
+        setSyncFailed(false);
+        if (!silent) showToast(`${d.viewer.name} さん、ようこそ！`, "ok");
       }
     } catch {
       setTokenState("err");
@@ -1267,8 +1282,11 @@ function App() {
   }, [filterWatched, season, token, hasNextPage, loading, endCursor, fetchMore]);
 
   // updatedAtはユーザー操作による更新時刻。サーバー同期時にどちらのデータが新しいか判定するために使う
-  const updateItem = (id, patch) =>
-    setItems(prev => ({ ...prev, [id]: { ...prev[id], ...patch, updatedAt: Date.now() } }));
+  // （リンク切れ画像の自動差し替えはユーザー操作ではないため、更新時刻を変えない）
+  const updateItem = (id, patch) => {
+    const stamp = Object.keys(patch).some(k => k !== "image" && k !== "_imgRetried") ? { updatedAt: Date.now() } : {};
+    setItems(prev => ({ ...prev, [id]: { ...prev[id], ...patch, ...stamp } }));
+  };
 
   // Tier表: 段内でfrom番目の作品をto番目へ移動して順番を保存（自動保存・同期に載る）
   const moveInTier = (rating, list, from, to) => {
@@ -1876,7 +1894,9 @@ function App() {
         </div>
 
         <div class="save-bar">
-          <span class="save-bar-text">💾 評価・感想は自動保存され、Annictログインでどの端末からも同期されます。</span>
+          <span class="save-bar-text">${syncFailed
+            ? "⚠️ サーバーの保存データを読み込めませんでした。変更はこの端末にだけ保存されます。ページを再読み込みすると同期を再開します。"
+            : "💾 評価・感想は自動保存され、Annictログインでどの端末からも同期されます。"}</span>
           ${savedAt && html`<span class="save-indicator">最終保存 ${fmtTime(savedAt)}</span>`}
         </div>
 

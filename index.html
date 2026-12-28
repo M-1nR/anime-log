@@ -181,7 +181,8 @@ input,textarea,select,button{font-family:'Noto Sans JP',sans-serif;}
 .tier-item:focus-visible{outline:3px solid var(--accent);outline-offset:1px;}
 .tier-item img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;}
 .tier-item span{position:absolute;left:0;right:0;bottom:0;padding:2px 3px;background:rgba(0,0,0,.82);color:#fff;font-size:10px;font-weight:700;line-height:1.3;text-align:center;
-  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;word-break:break-all;}
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;word-break:break-all;}
+.tier-scroll{overflow-y:auto;overscroll-behavior:contain;flex:1;min-height:0;}
 .tier-item-ghost{opacity:.35;}
 .tier-item-drag{box-shadow:0 6px 18px rgba(0,0,0,.4);opacity:.95!important;}
 .modal-btns{display:flex;gap:8px;margin-top:12px;justify-content:flex-end;}
@@ -394,14 +395,17 @@ function normalizeHashtag(raw) {
   return first ?? "";
 }
 
-// 出力時にまとめて取得する（保存済みの手動追加作品はハッシュタグ情報を持たないため）
+// まとめて取得する（保存済みの手動追加作品はハッシュタグ情報を持たないため、作品データとは別に取る）
+const hashtagCache = {}; // id -> ハッシュタグ（未登録は空文字）
 async function fetchHashtags(token, ids) {
-  const out = {}; // id -> ハッシュタグ
-  for (let i = 0; i < ids.length; i += 100) {
-    const d = await gqlFetch(token, Q_HASHTAGS, { ids: ids.slice(i, i + 100).map(Number) });
-    (d?.searchWorks?.nodes ?? []).forEach(w => { out[String(w.annictId)] = normalizeHashtag(w.twitterHashtag); });
+  const missing = ids.filter(id => hashtagCache[id] === undefined);
+  for (let i = 0; i < missing.length; i += 100) {
+    const chunk = missing.slice(i, i + 100);
+    const d = await gqlFetch(token, Q_HASHTAGS, { ids: chunk.map(Number) });
+    chunk.forEach(id => { hashtagCache[id] = ""; });
+    (d?.searchWorks?.nodes ?? []).forEach(w => { hashtagCache[String(w.annictId)] = normalizeHashtag(w.twitterHashtag); });
   }
-  return out;
+  return Object.fromEntries(ids.map(id => [id, hashtagCache[id]]));
 }
 
 function pickImage(image) {
@@ -565,7 +569,7 @@ function extractSaveable(items) {
 
 // ── TierEditRow: Tier表の1段（段内でのみ並べ替え可能） ───────────────────
 
-function TierEditRow({ tier, list, onMove }) {
+function TierEditRow({ tier, list, hashtags, onMove }) {
   const listRef = useRef(null);
   const moveRef = useRef(onMove);
   moveRef.current = onMove; // Sortableのコールバックから常に最新の処理を呼ぶ
@@ -579,6 +583,8 @@ function TierEditRow({ tier, list, onMove }) {
       // タッチは長押しで開始（すぐ動かした場合は通常のスクロールになる）
       delay: 200, delayOnTouchOnly: true, touchStartThreshold: 5,
       forceFallback: true, fallbackOnBody: true, fallbackTolerance: 4,
+      // 端での自動スクロールは並べ替え画面の中だけ（既定では画面外へ出ると元のページが動く）
+      scroll: listRef.current.closest(".tier-scroll"), bubbleScroll: false,
       ghostClass: "tier-item-ghost", dragClass: "tier-item-drag",
       onEnd: ({ item, from, oldDraggableIndex: a, newDraggableIndex: b }) => {
         if (a === b) return;
@@ -610,7 +616,7 @@ function TierEditRow({ tier, list, onMove }) {
             onKeyDown=${e => onKeyDown(e, i)}
             onContextMenu=${e => e.preventDefault()}>
             ${x.image && html`<img key=${x.image} src=${x.image} alt="" onError=${e => { e.target.style.display = "none"; }} />`}
-            <span>${x.title}</span>
+            <span>${tierLabel(x.title, hashtags[x.id]).lines.join("")}</span>
           </div>
         `)}
       </div>
@@ -902,6 +908,26 @@ function fitLabelLines(ctx, text, maxW, maxLines) {
   return { lines, truncated };
 }
 
+// Tier表の作品ラベル。画像出力と並べ替え画面で同じルールを使う
+// 帯に収まらない長いタイトル（全角約15文字以上）はハッシュタグを使い、未登録なら末尾を省略する
+const TIER_THUMB_W = 94;
+const TIER_LABEL_LINES = 2;
+const tierLabelFont = px => `bold ${px}px 'Helvetica Neue', Arial, sans-serif`;
+const labelMeasureCtx = document.createElement("canvas").getContext("2d");
+function tierLabel(title, hashtag) {
+  const fit = (text, px) => {
+    labelMeasureCtx.font = tierLabelFont(px);
+    // 帯の左右に4pxずつ余白を取る
+    return { ...fitLabelLines(labelMeasureCtx, text, TIER_THUMB_W - 8, TIER_LABEL_LINES), px };
+  };
+  let label = fit(title || "", 11);
+  if (label.truncated && hashtag) {
+    // ハッシュタグは途中で切れないよう、長い場合は文字を小さくする
+    for (let px = 11; label.truncated && px >= 8; px--) label = fit(hashtag, px);
+  }
+  return label;
+}
+
 // ── サーバー同期（Vercel + Upstash Redis）──────────────────────────────────
 // トークンをキーにユーザーごとのデータを保存/読み込みする
 async function serverLoad(token) {
@@ -971,6 +997,7 @@ function App() {
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [previewImages,  setPreviewImages]  = useState(null); // [{name, dataUrl}] | null
   const [showTierEditor, setShowTierEditor] = useState(false);
+  const [tierHashtags,   setTierHashtags]   = useState({}); // 並べ替え画面のラベル用 id -> ハッシュタグ
   const tierOverlayDown = useRef(false); // 背景で押し始めたクリックか（ドラッグの終点が背景でも閉じないため）
   const [showAddSearch,  setShowAddSearch]  = useState(false);
   const [addQuery,       setAddQuery]       = useState("");
@@ -1533,9 +1560,8 @@ function App() {
     showToast(`Tier表を生成中… (${rated.length}件)`, "info", 60000);
 
     // 全作品共通の枠サイズ（Annictの画像に多い縦長ポスター比率。1段に8作品並ぶ幅）
-    const THUMB_W = 94, THUMB_H = 132;
-    const LABEL_LINES = 2, LABEL_LINE_H = 14;
-    const LABEL_W = THUMB_W - 8; // タイトル帯の左右に4pxずつ余白を取る
+    const THUMB_W = TIER_THUMB_W, THUMB_H = 132;
+    const LABEL_LINE_H = 14;
     const ROW_LABEL_W = 56;
     const PAD = 16, GAP = 6;
     const RATING_COLORS = {
@@ -1639,18 +1665,8 @@ function App() {
         }
 
         // 画像の下端に黒帯を重ね、白文字でタイトルを表示
-        // 帯に収まらない長いタイトル（全角約15文字以上）はハッシュタグを使い、未登録なら末尾を省略する
-        const hashtag = hashtags?.[item.id];
-        const labelFont = px => `bold ${px}px 'Helvetica Neue', Arial, sans-serif`;
-        ctx.font = labelFont(11);
-        let label = fitLabelLines(ctx, item.title || "", LABEL_W, LABEL_LINES);
-        if (label.truncated && hashtag) {
-          // ハッシュタグは途中で切れないよう、長い場合は文字を小さくする
-          for (let px = 11; label.truncated && px >= 8; px--) {
-            ctx.font = labelFont(px);
-            label = fitLabelLines(ctx, hashtag, LABEL_W, LABEL_LINES);
-          }
-        }
+        const label = tierLabel(item.title, hashtags?.[item.id]);
+        ctx.font = tierLabelFont(label.px);
         const bandH = label.lines.length * LABEL_LINE_H + 5;
         const bandY = ty + THUMB_H - bandH;
         ctx.fillStyle = "rgba(0,0,0,0.82)";
@@ -1671,6 +1687,15 @@ function App() {
     setPreviewImages([{ name: `animelog_tier_${todayYYMMDD()}.png`, dataUrl: canvas.toDataURL("image/png") }]);
     showToast(hashtags ? "プレビューを生成しました" : "ハッシュタグを取得できなかったため、長いタイトルは省略して表示しました", hashtags ? "ok" : "info");
   };
+
+  // 並べ替え画面の表示中は、元のページをスクロールさせない
+  useEffect(() => {
+    if (!showTierEditor) return;
+    const root = document.documentElement;
+    const prev = root.style.overflow;
+    root.style.overflow = "hidden";
+    return () => { root.style.overflow = prev; };
+  }, [showTierEditor]);
 
   const allItems = Object.values(items);
   const visible = allItems
@@ -1693,6 +1718,15 @@ function App() {
       if (ra !== rb) return ra - rb;
       return 0;
     });
+
+  // 並べ替え画面のラベルに使うハッシュタグを取得（失敗時はタイトルの省略表示のまま）
+  const tierIds = showTierEditor ? visible.filter(x => repRating(x) !== "").map(x => x.id).sort().join(",") : "";
+  useEffect(() => {
+    if (!tierIds) return;
+    let active = true;
+    fetchHashtags(token, tierIds.split(",")).then(h => { if (active) setTierHashtags(h); }).catch(() => {});
+    return () => { active = false; };
+  }, [tierIds, token]);
 
   // 現在のメディアタブに絞った集計
   const mediaFiltered = filterMedia === "all"
@@ -1996,11 +2030,11 @@ function App() {
           <div class="modal" style=${{ maxWidth:"760px", maxHeight:"85vh", display:"flex", flexDirection:"column" }}>
             <h3>🏆 Tier表の並べ替え</h3>
             <p>同じ段の中で、左ほど高い評価になるように並べ替えられます（スマホは長押しして移動）。順番は自動保存されます。</p>
-            <div style=${{ overflowY:"auto", flex:1, minHeight:0 }}>
+            <div class="tier-scroll">
               ${RATINGS.map(r => {
                 const list = sortInTier(visible.filter(x => repRating(x) === r.id));
                 return list.length > 0 && html`
-                  <${TierEditRow} key=${r.id} tier=${r} list=${list}
+                  <${TierEditRow} key=${r.id} tier=${r} list=${list} hashtags=${tierHashtags}
                     onMove=${(from, to) => moveInTier(r.id, list, from, to)} />`;
               })}
             </div>

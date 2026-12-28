@@ -1644,7 +1644,7 @@ function App() {
     if (rated.length === 0) { showToast("評価済みの作品がありません", "err"); return; }
     showToast(`Tier表を生成中… (${rated.length}件)`, "info", 60000);
 
-    // 全作品共通の枠サイズ（Annictの画像に多い縦長ポスター比率。1段に8作品並ぶ幅）
+    // 全作品共通の枠サイズ（Annictの画像に多い縦長ポスター比率）
     const THUMB_W = TIER_THUMB_W, THUMB_H = 132;
     const LABEL_LINE_H = 14;
     const ROW_LABEL_W = 56;
@@ -1671,22 +1671,27 @@ function App() {
 
     // ── Step2: レイアウト計算（同じ大きさの枠を左詰めで折り返し配置）──
     const tiers = RATINGS.filter(r => rated.some(x => repRating(x) === r.id));
-    const CANVAS_W = 900;
-    const INNER_W = CANVAS_W - PAD * 2 - ROW_LABEL_W - GAP;
-    const FLOW_W = INNER_W - 12; // 内側余白（左右6px）を除いた配置可能幅
-    const COLS = Math.floor((FLOW_W + GAP) / (THUMB_W + GAP));
+    const tierItems = tiers.map(r => sortInTier(rated.filter(x => repRating(x) === r.id)));
+    const rowHeight = (count, cols) => Math.ceil(count / cols) * (THUMB_H + GAP) - GAP + 12;
+    const innerWidth  = cols => cols * (THUMB_W + GAP) - GAP + 12; // 内側余白（左右6px）を含む
+    const canvasWidth = cols => PAD * 2 + ROW_LABEL_W + GAP + innerWidth(cols);
+    const canvasHeight = cols => PAD + tierItems.reduce((h, list) => h + rowHeight(list.length, cols) + PAD, 0);
+    // 1段8作品を基本に、縦長になる場合は縦が横以下になるまで横に広げる
+    // （作品が最も多い段が1行に収まれば、それ以上広げても縦は縮まない）
+    const maxCols = Math.min(20, Math.max(8, ...tierItems.map(list => list.length)));
+    let cols = 8;
+    while (cols < maxCols && canvasHeight(cols) > canvasWidth(cols)) cols++;
+    const CANVAS_W = canvasWidth(cols);
+    const INNER_W = innerWidth(cols);
 
-    const tierRows = tiers.map(r => {
-      const items = sortInTier(rated.filter(x => repRating(x) === r.id));
-      const placed = items.map((item, i) => ({
-        item, x: (i % COLS) * (THUMB_W + GAP), line: Math.floor(i / COLS),
+    const tierRows = tiers.map((r, ti) => {
+      const placed = tierItems[ti].map((item, i) => ({
+        item, x: (i % cols) * (THUMB_W + GAP), line: Math.floor(i / cols),
       }));
-      const lines = Math.ceil(items.length / COLS);
-      const rowH = lines * (THUMB_H + GAP) - GAP + 12;
-      return { ...r, placed, rowH };
+      return { ...r, placed, rowH: rowHeight(placed.length, cols) };
     });
 
-    const totalH = PAD + tierRows.reduce((s, r) => s + r.rowH + PAD, 0);
+    const totalH = canvasHeight(cols);
     const canvas = document.createElement("canvas");
     canvas.width = CANVAS_W; canvas.height = totalH;
     const ctx = canvas.getContext("2d");

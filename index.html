@@ -8,6 +8,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/htm/3.1.1/htm.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.6/Sortable.min.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&family=Noto+Serif+JP:wght@700&display=swap" rel="stylesheet"/>
 <style>
@@ -171,6 +172,21 @@ input,textarea,select,button{font-family:'Noto Sans JP',sans-serif;}
 .modal p{font-size:13px;color:var(--text-sub);margin-bottom:12px;}
 .modal textarea{width:100%;height:160px;background:var(--surface2);border:1.5px solid var(--border);border-radius:8px;padding:10px;color:var(--text);font-size:12px;font-family:monospace;outline:none;resize:none;}
 .modal textarea:focus{border-color:var(--accent);}
+/* Tier表の並べ替え */
+.tier-row{display:flex;gap:6px;margin-bottom:8px;}
+.tier-row-label{width:40px;flex-shrink:0;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:17px;font-weight:700;}
+.tier-list{flex:1;min-width:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(80px,1fr));gap:6px;padding:6px;border:1px solid var(--border);border-radius:8px;}
+.tier-item{position:relative;container-type:inline-size;aspect-ratio:94/132;border-radius:6px;overflow:hidden;background:var(--surface2);cursor:grab;
+  user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:manipulation;}
+.tier-item:focus-visible{outline:3px solid var(--accent);outline-offset:1px;}
+.tier-item img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;}
+/* 文字サイズは枠幅(cqw)に比例させ、出力画像と同じ改行・同じ見た目にする */
+.tier-label{position:absolute;left:0;right:0;bottom:0;padding:2px 0;background:rgba(0,0,0,.82);color:#fff;font-family:'Helvetica Neue',Arial,sans-serif;font-size:10px;font-weight:700;line-height:1.27;text-align:center;}
+.tier-label div{white-space:nowrap;overflow:hidden;}
+.tier-scroll{overflow-y:auto;overscroll-behavior:contain;flex:1;min-height:0;}
+@media (max-width:600px){.tier-overlay{padding:10px;}.tier-overlay .modal{padding:16px 12px;}.tier-row-label{width:32px;}}
+.tier-item-ghost{opacity:.35;}
+.tier-item-drag{box-shadow:0 6px 18px rgba(0,0,0,.4);opacity:.95!important;}
 .modal-btns{display:flex;gap:8px;margin-top:12px;justify-content:flex-end;}
 
 /* スクロールバー */
@@ -381,14 +397,17 @@ function normalizeHashtag(raw) {
   return first ?? "";
 }
 
-// 出力時にまとめて取得する（保存済みの手動追加作品はハッシュタグ情報を持たないため）
+// まとめて取得する（保存済みの手動追加作品はハッシュタグ情報を持たないため、作品データとは別に取る）
+const hashtagCache = {}; // id -> ハッシュタグ（未登録は空文字）
 async function fetchHashtags(token, ids) {
-  const out = {}; // id -> ハッシュタグ
-  for (let i = 0; i < ids.length; i += 100) {
-    const d = await gqlFetch(token, Q_HASHTAGS, { ids: ids.slice(i, i + 100).map(Number) });
-    (d?.searchWorks?.nodes ?? []).forEach(w => { out[String(w.annictId)] = normalizeHashtag(w.twitterHashtag); });
+  const missing = ids.filter(id => hashtagCache[id] === undefined);
+  for (let i = 0; i < missing.length; i += 100) {
+    const chunk = missing.slice(i, i + 100);
+    const d = await gqlFetch(token, Q_HASHTAGS, { ids: chunk.map(Number) });
+    chunk.forEach(id => { hashtagCache[id] = ""; });
+    (d?.searchWorks?.nodes ?? []).forEach(w => { hashtagCache[String(w.annictId)] = normalizeHashtag(w.twitterHashtag); });
   }
-  return out;
+  return Object.fromEntries(ids.map(id => [id, hashtagCache[id]]));
 }
 
 function pickImage(image) {
@@ -443,6 +462,62 @@ function repRating(item) {
   const ratings = item?.ratings ?? [];
   return ratings.length > 0 ? (ratings[ratings.length - 1] ?? "") : "";
 }
+// ── Tier表の段内の順番 ──
+// item.tierOrder = { rating, pos }。posが小さいほど左（＝評価が高い）。
+// 順番を付けた時の評価も記録し、評価が変わったら無効（未設定＝段の右端）として扱う
+function tierPos(item) {
+  const o = item?.tierOrder;
+  return o && o.rating === repRating(item) && Number.isFinite(o.pos) ? o.pos : null;
+}
+// 順番を付けた作品を左から並べ、未設定の作品は元の並びのまま右側に置く
+function sortInTier(list) {
+  return list
+    .map((item, i) => ({ item, i, pos: tierPos(item) ?? Infinity }))
+    .sort((a, b) => (a.pos === b.pos ? a.i - b.i : a.pos - b.pos))
+    .map(x => x.item);
+}
+// 並べ替え後の段の作品列から、posを変更すべき作品だけを { id: pos } で返す
+// 相対順が保たれている作品のposは維持し、動いた作品だけ前後の間の値にする
+// （1クールだけを表示して並べ替えても、表示外の作品との順番が崩れないようにするため）
+function assignTierPositions(ordered) {
+  const pos = ordered.map(tierPos);
+  // posが左から厳密に増加する最長の部分列 = 動かさなくてよい作品
+  const len = [], prev = [];
+  let best = -1;
+  pos.forEach((p, i) => {
+    if (p === null) return;
+    len[i] = 1; prev[i] = -1;
+    for (let j = 0; j < i; j++) {
+      if (pos[j] !== null && pos[j] < p && len[j] + 1 > len[i]) { len[i] = len[j] + 1; prev[i] = j; }
+    }
+    if (best < 0 || len[i] > len[best]) best = i;
+  });
+  const next = ordered.map(() => null);
+  for (let i = best; i >= 0; i = prev[i]) next[i] = pos[i];
+
+  for (let i = 0; i < next.length; i++) {
+    if (next[i] !== null) continue;
+    let end = i;
+    while (end < next.length && next[end] === null) end++;
+    const n = end - i;
+    const lo = i > 0 ? next[i - 1] : null;
+    const hi = end < next.length ? next[end] : null;
+    for (let k = 0; k < n; k++) {
+      next[i + k] = lo !== null && hi !== null ? lo + (hi - lo) * (k + 1) / (n + 1)
+                  : hi !== null ? hi - (n - k)
+                  : (lo ?? -1) + k + 1;
+    }
+    i = end - 1;
+  }
+  // 同じ隙間への挿入を繰り返して小数の精度が尽きたら、段全体を振り直す
+  const ok = next.every((p, i) => i === 0 || p - next[i - 1] > 1e-9);
+  const out = {};
+  ordered.forEach((x, i) => {
+    const p = ok ? next[i] : i;
+    if (p !== pos[i]) out[x.id] = p;
+  });
+  return out;
+}
 // 手動追加アイテムが「表示対象クール」として記録しているクール一覧を取得
 // 旧形式(addedSeason単数)からの移行にも対応。null = スコープ情報なし(旧データ)＝常に表示
 function getAddedSeasons(saved) {
@@ -462,7 +537,7 @@ function mergeSaved(items, saved, currentSeason) {
     } else {
       // 通常アイテム: watched はAPIから取得、rating/commentのみ復元
       // updatedAtも引き継ぐ（失うと同期時に端末間の新旧を判定できず、古い評価で上書きされる）
-      next[id] = { ...items[id], ...(s ? { ...normalizeSlots(s), updatedAt: s.updatedAt } : {}), watched: items[id].watched === true };
+      next[id] = { ...items[id], ...(s ? { ...normalizeSlots(s), tierOrder: s.tierOrder, updatedAt: s.updatedAt } : {}), watched: items[id].watched === true };
     }
   }
   // APIにない手動追加アイテムをsavedから復元（idを保証）
@@ -481,18 +556,79 @@ function mergeSaved(items, saved, currentSeason) {
 function extractSaveable(items) {
   const out = {};
   for (const id in items) {
-    const { ratings, comments, slotSeasons, _manual, title, season, image, site, twitter, media, watched, addedSeasons, updatedAt } = items[id];
+    const { ratings, comments, slotSeasons, _manual, title, season, image, site, twitter, media, watched, addedSeasons, tierOrder, updatedAt } = items[id];
     if (_manual) {
       // 手動追加アイテムは作品情報ごと保存（idも含める）
       out[id] = { id, ratings: ratings ?? [""], comments: comments ?? [""], slotSeasons: slotSeasons ?? [null],
-                  _manual: true, addedSeasons, updatedAt,
+                  _manual: true, addedSeasons, tierOrder, updatedAt,
                   title, season, image, site, twitter, media, watched: watched === true };
     } else if (hasAnyRating(ratings) || hasAnyComment(comments)) {
-      out[id] = { ratings, comments, slotSeasons, updatedAt };
+      out[id] = { ratings, comments, slotSeasons, tierOrder, updatedAt };
     }
     // 評価も感想もない通常アイテムは保存しない（削除を効かせる）
   }
   return out;
+}
+
+// ── TierEditRow: Tier表の1段（段内でのみ並べ替え可能） ───────────────────
+
+function TierEditRow({ tier, list, labels, onMove }) {
+  const listRef = useRef(null);
+  const moveRef = useRef(onMove);
+  moveRef.current = onMove; // Sortableのコールバックから常に最新の処理を呼ぶ
+
+  useEffect(() => {
+    if (!window.Sortable) return; // CDN読み込み失敗時も矢印キーでの並べ替えは使える
+    const sortable = window.Sortable.create(listRef.current, {
+      group: `tier-${tier.id}`, // 段ごとに別グループ = 段をまたぐ移動は不可
+      draggable: ".tier-item",
+      animation: 150,
+      // タッチは長押しで開始（すぐ動かした場合は通常のスクロールになる）
+      delay: 200, delayOnTouchOnly: true, touchStartThreshold: 5,
+      forceFallback: true, fallbackOnBody: true, fallbackTolerance: 4,
+      // 端での自動スクロールは並べ替え画面の中だけ（既定では画面外へ出ると元のページが動く）
+      scroll: listRef.current.closest(".tier-scroll"), bubbleScroll: false,
+      ghostClass: "tier-item-ghost", dragClass: "tier-item-drag",
+      onEnd: ({ item, from, oldDraggableIndex: a, newDraggableIndex: b }) => {
+        if (a === b) return;
+        // DOMの並びはReactが管理するため、Sortableが動かした要素を元に戻してからstateを更新する
+        from.removeChild(item);
+        from.insertBefore(item, from.children[a] ?? null);
+        moveRef.current(a, b);
+      },
+    });
+    return () => sortable.destroy();
+  }, []);
+
+  const onKeyDown = (e, i) => {
+    const to = e.key === "ArrowLeft" ? i - 1 : e.key === "ArrowRight" ? i + 1 : -1;
+    if (to < 0 || to >= list.length) return;
+    e.preventDefault();
+    const el = e.currentTarget;
+    onMove(i, to);
+    setTimeout(() => el.focus(), 0); // 要素の移動でフォーカスが外れるため戻す
+  };
+
+  return html`
+    <div class="tier-row">
+      <div class="tier-row-label" style=${{ background: tier.bg, color: tier.text }}>${tier.label}</div>
+      <div class="tier-list" ref=${listRef}>
+        ${list.map((x, i) => html`
+          <div key=${x.id} class="tier-item" title=${x.title} tabIndex="0"
+            aria-label=${`${x.title}（${tier.label}の${i + 1}番目。左右の矢印キーで移動）`}
+            onKeyDown=${e => onKeyDown(e, i)}
+            onContextMenu=${e => e.preventDefault()}>
+            ${x.image && html`<img key=${x.image} src=${x.image} alt="" onError=${e => { e.target.style.display = "none"; }} />`}
+            ${labels[x.id] && html`
+              <div class="tier-label" style=${{ fontSize: `${labels[x.id].px / TIER_THUMB_W * 100}cqw` }}>
+                ${labels[x.id].lines.map((line, li) => html`<div key=${li}>${line}</div>`)}
+              </div>
+            `}
+          </div>
+        `)}
+      </div>
+    </div>
+  `;
 }
 
 // ── AnimeCard ──────────────────────────────────────────────────────────────
@@ -779,6 +915,87 @@ function fitLabelLines(ctx, text, maxW, maxLines) {
   return { lines, truncated };
 }
 
+// Tier表の作品ラベル。画像出力と並べ替え画面で同じルールを使う
+// 帯に収まらない長いタイトル（全角約15文字以上）はハッシュタグを使い、未登録なら末尾を省略する
+const TIER_THUMB_W = 94;
+const TIER_LABEL_LINES = 2;
+const tierLabelFont = px => `bold ${px}px 'Helvetica Neue', Arial, sans-serif`;
+const labelMeasureCtx = document.createElement("canvas").getContext("2d");
+// 文字列を帯に収める。minPxまで文字を小さくしても収まらなければ末尾を省略する
+function fitTierText(text, maxLines, minPx = 11) {
+  let label;
+  for (let px = 11; px >= minPx; px--) {
+    labelMeasureCtx.font = tierLabelFont(px);
+    // 帯の左右に4pxずつ余白を取る
+    label = { ...fitLabelLines(labelMeasureCtx, text, TIER_THUMB_W - 8, maxLines), px };
+    if (!label.truncated) break;
+  }
+  return { ...label, text: label.lines.join("") };
+}
+// 1作品だけを見た時のラベル
+function tierLabel(title, hashtag) {
+  const label = fitTierText(title || "", TIER_LABEL_LINES);
+  // ハッシュタグは途中で切れないよう、長い場合は文字を小さくする
+  return label.truncated && hashtag ? fitTierText(hashtag, TIER_LABEL_LINES, 8) : label;
+}
+// 同じシリーズの作品同士で、タイトルの違う部分を取り出す方法（上から順に試す）
+const TIER_DIFFS = [
+  // 全作品に共通する単語を除く: "… 4th season 喪失編" / "… 4th season 奪還編" → "喪失編" / "奪還編"
+  works => {
+    const words = works.map(w => (w.title || "").split(/\s+/).filter(Boolean));
+    return words.map(ws => ws.filter(t => !words.every(o => o.includes(t))).join(" "));
+  },
+  // 空白で区切られていないタイトル: 先頭の共通部分を除く
+  works => {
+    const chars = works.map(w => Array.from(w.title || ""));
+    let n = 0;
+    while (chars.every(c => n < c.length && c[n] === chars[0][n])) n++;
+    // "第2期"や"12話"の途中で切らない
+    while (n > 0 && /[0-9A-Za-z第]/.test(chars[0][n - 1])) n--;
+    return chars.map(c => c.slice(n).join("").trim());
+  },
+  // タイトルでは区別できない: 放送時期
+  works => works.map(w => w.season || ""),
+];
+// 表に載せる全作品のラベルを { id: { lines, px, text } } で返す
+// 長いタイトルの作品が同じ表示になる場合（分割2クールなど）は、2行目に違う部分を表示する
+function tierLabels(works, hashtags) {
+  const out = {}, groups = {};
+  for (const w of works) {
+    const hashtag = hashtags?.[w.id];
+    out[w.id] = tierLabel(w.title, hashtag);
+    const key = hashtag ? `#${hashtag}` : out[w.id].text;
+    (groups[key] ??= []).push(w);
+  }
+  for (const group of Object.values(groups)) {
+    // タイトルが収まっている作品はそのままで区別できるため、収まらない作品と完全に同名の作品だけを対象にする
+    const targets = group.map(w => fitTierText(w.title || "", TIER_LABEL_LINES).truncated
+      || group.some(o => o !== w && o.title === w.title));
+    if (group.length < 2 || !targets.some(Boolean)) continue;
+    let chosen = null;
+    for (const diff of TIER_DIFFS) {
+      const labels = diff(group).map((d, i) => {
+        const w = group[i];
+        if (!targets[i] || !d) return { ...out[w.id], truncated: false };
+        const hashtag = hashtags?.[w.id];
+        // 違う部分にシリーズ名が含まれる場合（"無職転生" と "無職転生Ⅱ"）は重ねて表示しない
+        if (hashtag && d.toLowerCase().startsWith(hashtag.toLowerCase())) return fitTierText(d, TIER_LABEL_LINES, 8);
+        const head = fitTierText(hashtag || w.title, 1, hashtag ? 8 : 11);
+        const tail = fitTierText(d, 1, 8);
+        return {
+          lines: [head.lines[0], tail.lines[0]], px: Math.min(head.px, tail.px),
+          text: `${head.lines[0]}\n${tail.lines[0]}`, truncated: tail.truncated,
+        };
+      });
+      if (new Set(labels.map(l => l.text)).size < labels.length) continue; // まだ同じ表示が残る
+      chosen ??= labels;
+      if (labels.every(l => !l.truncated)) { chosen = labels; break; }
+    }
+    chosen?.forEach((l, i) => { out[group[i].id] = l; });
+  }
+  return out;
+}
+
 // ── サーバー同期（Vercel + Upstash Redis）──────────────────────────────────
 // トークンをキーにユーザーごとのデータを保存/読み込みする
 // 読み込みに失敗した場合はnull（データが無いだけの場合は{}）
@@ -854,6 +1071,9 @@ function App() {
 
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [previewImages,  setPreviewImages]  = useState(null); // [{name, dataUrl}] | null
+  const [showTierEditor, setShowTierEditor] = useState(false);
+  const [tierHashtags,   setTierHashtags]   = useState({}); // 並べ替え画面のラベル用 id -> ハッシュタグ
+  const tierOverlayDown = useRef(false); // 背景で押し始めたクリックか（ドラッグの終点が背景でも閉じないため）
   const [showAddSearch,  setShowAddSearch]  = useState(false);
   const [addQuery,       setAddQuery]       = useState("");
   const [addResults,     setAddResults]     = useState([]);
@@ -1135,6 +1355,21 @@ function App() {
     setItems(prev => ({ ...prev, [id]: { ...prev[id], ...patch, ...stamp } }));
   };
 
+  // Tier表: 段内でfrom番目の作品をto番目へ移動して順番を保存（自動保存・同期に載る）
+  const moveInTier = (rating, list, from, to) => {
+    const ordered = list.slice();
+    ordered.splice(to, 0, ordered.splice(from, 1)[0]);
+    const changed = assignTierPositions(ordered);
+    const now = Date.now();
+    setItems(prev => {
+      const next = { ...prev };
+      for (const id in changed) {
+        if (next[id]) next[id] = { ...next[id], tierOrder: { rating, pos: changed[id] }, updatedAt: now };
+      }
+      return next;
+    });
+  };
+
   // 手動追加: タイトル検索
   const doAddSearch = async () => {
     if (!token || !addQuery.trim()) return;
@@ -1407,13 +1642,11 @@ function App() {
   const exportTierImage = async () => {
     const rated = visible.filter(x => repRating(x) !== "");
     if (rated.length === 0) { showToast("評価済みの作品がありません", "err"); return; }
-    setShowExportMenu(false);
     showToast(`Tier表を生成中… (${rated.length}件)`, "info", 60000);
 
-    // 全作品共通の枠サイズ（Annictの画像に多い縦長ポスター比率。1段に8作品並ぶ幅）
-    const THUMB_W = 94, THUMB_H = 132;
-    const LABEL_LINES = 2, LABEL_LINE_H = 14;
-    const LABEL_W = THUMB_W - 8; // タイトル帯の左右に4pxずつ余白を取る
+    // 全作品共通の枠サイズ（Annictの画像に多い縦長ポスター比率）
+    const THUMB_W = TIER_THUMB_W, THUMB_H = 132;
+    const LABEL_LINE_H = 14;
     const ROW_LABEL_W = 56;
     const PAD = 16, GAP = 6;
     const RATING_COLORS = {
@@ -1434,24 +1667,31 @@ function App() {
       ...rated.map(async item => { imgMap[item.id] = await loadImg(item); }),
     ]);
 
+    const labels = tierLabels(rated, hashtags);
+
     // ── Step2: レイアウト計算（同じ大きさの枠を左詰めで折り返し配置）──
     const tiers = RATINGS.filter(r => rated.some(x => repRating(x) === r.id));
-    const CANVAS_W = 900;
-    const INNER_W = CANVAS_W - PAD * 2 - ROW_LABEL_W - GAP;
-    const FLOW_W = INNER_W - 12; // 内側余白（左右6px）を除いた配置可能幅
-    const COLS = Math.floor((FLOW_W + GAP) / (THUMB_W + GAP));
+    const tierItems = tiers.map(r => sortInTier(rated.filter(x => repRating(x) === r.id)));
+    const rowHeight = (count, cols) => Math.ceil(count / cols) * (THUMB_H + GAP) - GAP + 12;
+    const innerWidth  = cols => cols * (THUMB_W + GAP) - GAP + 12; // 内側余白（左右6px）を含む
+    const canvasWidth = cols => PAD * 2 + ROW_LABEL_W + GAP + innerWidth(cols);
+    const canvasHeight = cols => PAD + tierItems.reduce((h, list) => h + rowHeight(list.length, cols) + PAD, 0);
+    // 1段8作品を基本に、縦長になる場合は縦が横以下になるまで横に広げる
+    // （作品が最も多い段が1行に収まれば、それ以上広げても縦は縮まない）
+    const maxCols = Math.min(20, Math.max(8, ...tierItems.map(list => list.length)));
+    let cols = 8;
+    while (cols < maxCols && canvasHeight(cols) > canvasWidth(cols)) cols++;
+    const CANVAS_W = canvasWidth(cols);
+    const INNER_W = innerWidth(cols);
 
-    const tierRows = tiers.map(r => {
-      const items = rated.filter(x => repRating(x) === r.id);
-      const placed = items.map((item, i) => ({
-        item, x: (i % COLS) * (THUMB_W + GAP), line: Math.floor(i / COLS),
+    const tierRows = tiers.map((r, ti) => {
+      const placed = tierItems[ti].map((item, i) => ({
+        item, x: (i % cols) * (THUMB_W + GAP), line: Math.floor(i / cols),
       }));
-      const lines = Math.ceil(items.length / COLS);
-      const rowH = lines * (THUMB_H + GAP) - GAP + 12;
-      return { ...r, placed, rowH };
+      return { ...r, placed, rowH: rowHeight(placed.length, cols) };
     });
 
-    const totalH = PAD + tierRows.reduce((s, r) => s + r.rowH + PAD, 0);
+    const totalH = canvasHeight(cols);
     const canvas = document.createElement("canvas");
     canvas.width = CANVAS_W; canvas.height = totalH;
     const ctx = canvas.getContext("2d");
@@ -1517,18 +1757,8 @@ function App() {
         }
 
         // 画像の下端に黒帯を重ね、白文字でタイトルを表示
-        // 帯に収まらない長いタイトル（全角約15文字以上）はハッシュタグを使い、未登録なら末尾を省略する
-        const hashtag = hashtags?.[item.id];
-        const labelFont = px => `bold ${px}px 'Helvetica Neue', Arial, sans-serif`;
-        ctx.font = labelFont(11);
-        let label = fitLabelLines(ctx, item.title || "", LABEL_W, LABEL_LINES);
-        if (label.truncated && hashtag) {
-          // ハッシュタグは途中で切れないよう、長い場合は文字を小さくする
-          for (let px = 11; label.truncated && px >= 8; px--) {
-            ctx.font = labelFont(px);
-            label = fitLabelLines(ctx, hashtag, LABEL_W, LABEL_LINES);
-          }
-        }
+        const label = labels[item.id];
+        ctx.font = tierLabelFont(label.px);
         const bandH = label.lines.length * LABEL_LINE_H + 5;
         const bandY = ty + THUMB_H - bandH;
         ctx.fillStyle = "rgba(0,0,0,0.82)";
@@ -1549,6 +1779,15 @@ function App() {
     setPreviewImages([{ name: `animelog_tier_${todayYYMMDD()}.png`, dataUrl: canvas.toDataURL("image/png") }]);
     showToast(hashtags ? "プレビューを生成しました" : "ハッシュタグを取得できなかったため、長いタイトルは省略して表示しました", hashtags ? "ok" : "info");
   };
+
+  // 並べ替え画面の表示中は、元のページをスクロールさせない
+  useEffect(() => {
+    if (!showTierEditor) return;
+    const root = document.documentElement;
+    const prev = root.style.overflow;
+    root.style.overflow = "hidden";
+    return () => { root.style.overflow = prev; };
+  }, [showTierEditor]);
 
   const allItems = Object.values(items);
   const visible = allItems
@@ -1571,6 +1810,16 @@ function App() {
       if (ra !== rb) return ra - rb;
       return 0;
     });
+
+  // 並べ替え画面のラベルに使うハッシュタグを取得（失敗時はタイトルの省略表示のまま）
+  const tierIds = showTierEditor ? visible.filter(x => repRating(x) !== "").map(x => x.id).sort().join(",") : "";
+  const editorLabels = showTierEditor ? tierLabels(visible.filter(x => repRating(x) !== ""), tierHashtags) : {};
+  useEffect(() => {
+    if (!tierIds) return;
+    let active = true;
+    fetchHashtags(token, tierIds.split(",")).then(h => { if (active) setTierHashtags(h); }).catch(() => {});
+    return () => { active = false; };
+  }, [tierIds, token]);
 
   // 現在のメディアタブに絞った集計
   const mediaFiltered = filterMedia === "all"
@@ -1706,7 +1955,11 @@ function App() {
                   cursor:"pointer", fontSize:"13px", color:"var(--text)",
                   fontFamily:"'Noto Sans JP',sans-serif", fontWeight:"500"
                 }}
-                  onClick=${exportTierImage}
+                  onClick=${() => {
+                    setShowExportMenu(false);
+                    if (visible.some(x => repRating(x) !== "")) setShowTierEditor(true);
+                    else showToast("評価済みの作品がありません", "err");
+                  }}
                   onMouseEnter=${e => e.target.style.background="var(--surface2)"}
                   onMouseLeave=${e => e.target.style.background="transparent"}
                 >🏆 Tier表形式</button>
@@ -1865,6 +2118,29 @@ function App() {
         </div>
       `}
 
+      ${showTierEditor && html`
+        <div class="overlay tier-overlay"
+          onPointerDown=${e => { tierOverlayDown.current = e.target === e.currentTarget; }}
+          onClick=${e => { if (e.target === e.currentTarget && tierOverlayDown.current) setShowTierEditor(false); }}>
+          <div class="modal" style=${{ maxWidth:"760px", maxHeight:"85vh", display:"flex", flexDirection:"column" }}>
+            <h3>🏆 Tier表の並べ替え</h3>
+            <p>同じ段の中で、左ほど高い評価になるように並べ替えられます（スマホは長押しして移動）。順番は自動保存されます。</p>
+            <div class="tier-scroll">
+              ${RATINGS.map(r => {
+                const list = sortInTier(visible.filter(x => repRating(x) === r.id));
+                return list.length > 0 && html`
+                  <${TierEditRow} key=${r.id} tier=${r} list=${list} labels=${editorLabels}
+                    onMove=${(from, to) => moveInTier(r.id, list, from, to)} />`;
+              })}
+            </div>
+            <div class="modal-btns">
+              <button class="btn btn-ghost btn-sm" onClick=${() => setShowTierEditor(false)}>閉じる</button>
+              <button class="btn btn-gold btn-sm" onClick=${exportTierImage}>🖼 画像を作成</button>
+            </div>
+          </div>
+        </div>
+      `}
+
       ${previewImages && html`
         <div class="overlay" onClick=${() => setPreviewImages(null)}>
           <div class="modal" style=${{ maxWidth:"720px", maxHeight:"85vh", display:"flex", flexDirection:"column" }} onClick=${e => e.stopPropagation()}>
@@ -1886,6 +2162,7 @@ function App() {
                   if (previewImages.length > 1) await new Promise(r => setTimeout(r, 400));
                 }
                 setPreviewImages(null);
+                setShowTierEditor(false);
                 showToast(previewImages.length > 1 ? `${previewImages.length}枚を保存しました` : "画像を保存しました", "ok");
               }}>⬇ ダウンロード</button>
             </div>

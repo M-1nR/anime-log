@@ -442,17 +442,78 @@ function hasAnyComment(comments) {
 function hasAnyRating(ratings) {
   return (ratings ?? []).some(r => (r ?? "") !== "");
 }
-// カード代表評価: 最も新しいクール（スロット配列の末尾）の評価を使う
-function repRating(item) {
-  const ratings = item?.ratings ?? [];
-  return ratings.length > 0 ? (ratings[ratings.length - 1] ?? "") : "";
+// 作品自身の放送クールのキー（例: "2026年春" → "2026-spring"）。不明ならnull
+function homeSeasonKey(item) {
+  const m = /^(\d{4})年(春|夏|秋|冬)$/.exec(item?.season || "");
+  const en = m && Object.keys(SEASON_KANJI).find(k => SEASON_KANJI[k] === m[2]);
+  return en ? `${m[1]}-${en}` : null;
 }
+// 各スロットのクール。旧データでクール未記録の先頭スロットは、作品自身の放送クールとみなす（保存データは変えない）
+function shownSlotSeasons(item) {
+  return normalizeSlots(item).slotSeasons.map((s, i) => s || (i === 0 ? homeSeasonKey(item) : null));
+}
+// 開いているクール/年で最初に表示するスロットの番号
+// そのクールのもの → 年だけが記録されたもの → どれも無ければ最後（それぞれ複数あれば新しい方）
+function slotIndexFor(item, season) {
+  const seasons = shownSlotSeasons(item);
+  const inYear = isYearKey(season) ? -1 : seasons.lastIndexOf(season);
+  if (inYear !== -1) return inYear;
+  for (let i = seasons.length - 1; i >= 0; i--) if (seasonMatches(seasons[i], season)) return i;
+  return seasons.length - 1;
+}
+// 開いているクール/年での評価（カードを開いた時に表示される評価と同じもの）
+function ratingFor(item, season) {
+  return item?.ratings?.[slotIndexFor(item, season)] ?? "";
+}
+
+// ── Tier表に載せる単位 ──
+// 1つの作品に複数クールの評価がある場合、年のTier表ではクールごとに分けて載せる
+// 順番を保存するためのスロットのキー。クールが分からないスロットは番号で区別する
+const slotKey = (season, i) => season && !isYearKey(season) ? season : `#${i}`;
+function tierEntries(item, season) {
+  const { ratings } = normalizeSlots(item);
+  const seasons = shownSlotSeasons(item);
+  const byKey = {}; // 同じクールのスロットが複数あれば新しい方を使う
+  if (isYearKey(season)) {
+    seasons.forEach((s, i) => { if (s === null || seasonMatches(s, season)) byKey[slotKey(s, i)] = i; });
+    // この年のスロットが1つもなければ、下でまとめて扱う
+    if (!seasons.some(s => seasonMatches(s, season))) for (const k in byKey) delete byKey[k];
+  }
+  if (Object.keys(byKey).length === 0) {
+    const i = slotIndexFor(item, season);
+    byKey[slotKey(seasons[i], i)] = i;
+  }
+  const lastKey = slotKey(seasons[seasons.length - 1], seasons.length - 1);
+  return Object.entries(byKey).filter(([, i]) => ratings[i] !== "").sort((a, b) => a[1] - b[1]).map(([key, i]) => {
+    // 放送時期: 評価したクール。分からない場合、先頭は作品自身の放送クール、2つ目以降は番号
+    const cour = key[0] !== "#" ? key : i === 0 ? homeSeasonKey(item) : null;
+    return {
+      ...item, uid: `${item.id}|${key}`, slotKey: key, rating: ratings[i],
+      cour, courText: cour ? null : i === 0 ? item.season : `感想${i + 1}`,
+      order: tierOrderOf(item, key, lastKey),
+    };
+  });
+}
+
 // ── Tier表の段内の順番 ──
-// item.tierOrder = { rating, pos }。posが小さいほど左（＝評価が高い）。
+// item.tierOrder = { rating, pos, cours: { [slotKey]: { rating, pos } } }。posが小さいほど左（＝評価が高い）。
+// 外側のrating・posは最後のスロットの順番。coursがない旧データではこれだけが記録されている
+function tierOrderOf(item, key, lastKey) {
+  const o = item.tierOrder;
+  return (o?.cours ? o.cours[key] : key === lastKey ? o : null) ?? null;
+}
+// 1つのスロットの順番を書き換えたtierOrderを返す
+function withTierOrder(item, key, rating, pos) {
+  const seasons = shownSlotSeasons(item);
+  const lastKey = slotKey(seasons[seasons.length - 1], seasons.length - 1);
+  const o = item.tierOrder;
+  const cours = { ...(o?.cours ?? (o ? { [lastKey]: { rating: o.rating, pos: o.pos } } : {})), [key]: { rating, pos } };
+  return { ...cours[lastKey], cours };
+}
 // 順番を付けた時の評価も記録し、評価が変わったら無効（未設定＝段の右端）として扱う
-function tierPos(item) {
-  const o = item?.tierOrder;
-  return o && o.rating === repRating(item) && Number.isFinite(o.pos) ? o.pos : null;
+function tierPos(entry) {
+  const o = entry.order;
+  return o && o.rating === entry.rating && Number.isFinite(o.pos) ? o.pos : null;
 }
 // 順番を付けた作品を左から並べ、未設定の作品は元の並びのまま右側に置く
 function sortInTier(list) {
@@ -461,7 +522,7 @@ function sortInTier(list) {
     .sort((a, b) => (a.pos === b.pos ? a.i - b.i : a.pos - b.pos))
     .map(x => x.item);
 }
-// 並べ替え後の段の作品列から、posを変更すべき作品だけを { id: pos } で返す
+// 並べ替え後の段の作品列から、posを変更すべき作品だけを { uid: pos } で返す
 // 相対順が保たれている作品のposは維持し、動いた作品だけ前後の間の値にする
 // （1クールだけを表示して並べ替えても、表示外の作品との順番が崩れないようにするため）
 function assignTierPositions(ordered) {
@@ -499,7 +560,7 @@ function assignTierPositions(ordered) {
   const out = {};
   ordered.forEach((x, i) => {
     const p = ok ? next[i] : i;
-    if (p !== pos[i]) out[x.id] = p;
+    if (p !== pos[i]) out[x.uid] = p;
   });
   return out;
 }
@@ -599,14 +660,14 @@ function TierEditRow({ tier, list, labels, onMove }) {
       <div class="tier-row-label" style=${{ background: tier.bg, color: tier.text }}>${tier.label}</div>
       <div class="tier-list" ref=${listRef}>
         ${list.map((x, i) => html`
-          <div key=${x.id} class="tier-item" title=${x.title} tabIndex="0"
+          <div key=${x.uid} class="tier-item" title=${x.title} tabIndex="0"
             aria-label=${`${x.title}（${tier.label}の${i + 1}番目。左右の矢印キーで移動）`}
             onKeyDown=${e => onKeyDown(e, i)}
             onContextMenu=${e => e.preventDefault()}>
             ${x.image && html`<img key=${x.image} src=${x.image} alt="" onError=${e => { e.target.style.display = "none"; }} />`}
-            ${labels[x.id] && html`
-              <div class="tier-label" style=${{ fontSize: `${labels[x.id].px / TIER_THUMB_W * 100}cqw` }}>
-                ${labels[x.id].lines.map((line, li) => html`<div key=${li}>${line}</div>`)}
+            ${labels[x.uid] && html`
+              <div class="tier-label" style=${{ fontSize: `${labels[x.uid].px / TIER_THUMB_W * 100}cqw` }}>
+                ${labels[x.uid].lines.map((line, li) => html`<div key=${li}>${line}</div>`)}
               </div>
             `}
           </div>
@@ -627,19 +688,9 @@ function AnimeCard({ item, index, onChange, currentSeason }) {
   const ratings  = (item.ratings  && item.ratings.length  > 0) ? item.ratings  : [""];
   const slotSeasons = (item.slotSeasons && item.slotSeasons.length === comments.length)
     ? item.slotSeasons : comments.map(() => null);
-  // 表示用のクール: 旧データでクール未記録の先頭スロットは、作品自身の放送クール(例:"2026年春")で表示する（保存データは変えない）
-  const homeKey = (() => {
-    const m = /^(\d{4})年(春|夏|秋|冬)$/.exec(item.season || "");
-    const en = m && Object.keys(SEASON_KANJI).find(k => SEASON_KANJI[k] === m[2]);
-    return en ? `${m[1]}-${en}` : null;
-  })();
-  const shownSeasons = slotSeasons.map((sv, i) => sv || (i === 0 ? homeKey : null));
+  const shownSeasons = shownSlotSeasons(item);
   // 選択中の感想/評価スロット。今開いているクールに紐付くスロットがあればそれを、無ければ最新（末尾）のスロットを開く
-  const [ci, setCi] = useState(() => {
-    let matchIdx = -1;
-    slotSeasons.forEach((s, i) => { if (seasonMatches(s, currentSeason)) matchIdx = i; });
-    return matchIdx !== -1 ? matchIdx : Math.max(0, comments.length - 1);
-  });
+  const [ci, setCi] = useState(() => slotIndexFor(item, currentSeason));
   const idx = Math.min(ci, comments.length - 1);
   const curRating = ratings[idx] ?? "";
   // 評価済みのカードは枠線を評価の色にする（Dの灰色は未評価の枠と紛らわしいので濃くする）
@@ -921,6 +972,30 @@ function tierLabel(title, hashtag) {
   // ハッシュタグは途中で切れないよう、長い場合は文字を小さくする
   return label.truncated && hashtag ? fitTierText(hashtag, TIER_LABEL_LINES, 8) : label;
 }
+// タイトルのうち、続編を表す部分（"第2期" "Season 2" "2nd season" "Ⅱ" など）
+const SEQUEL_RE = /第?[0-9０-９一二三四五六七八九十]+(?:期|クール|シーズン)|(?:season|シーズン|part|パート)\s*[0-9０-９]+|[0-9]+(?:st|nd|rd|th)\s+season|[Ⅱ-Ⅻ]/i;
+// シリーズ名: 続編を表す部分より前のタイトル
+function seriesName(title) {
+  const s = (title || "").trim(), at = s.search(SEQUEL_RE);
+  return (at > 0 ? s.slice(0, at) : s).trim();
+}
+// 同じシリーズの作品をまとめる。ハッシュタグが同じか、シリーズ名が同じか、
+// 片方のシリーズ名の後に区切りを挟んで続く題名（"作品名" と "作品名 ○○編"）なら同じシリーズとみなす
+function groupSeries(works, hashtags) {
+  const groups = [];
+  const names = works.map(w => seriesName(w.title).toLowerCase());
+  const tags = works.map(w => (hashtags?.[w.id] || "").toLowerCase());
+  const extended = (a, b) => a.length >= 2 && b.startsWith(a) && /[\s　:：\-－―~～〜「『【(（]/.test(b[a.length] ?? "");
+  const same = (i, j) => works[i].id === works[j].id || (tags[i] && tags[i] === tags[j])
+    || (names[i] && names[i] === names[j]) || extended(names[i], names[j]) || extended(names[j], names[i]);
+  works.forEach((_, i) => {
+    const hit = groups.filter(g => g.some(j => same(i, j)));
+    const merged = [...hit.flat(), i];
+    hit.forEach(g => groups.splice(groups.indexOf(g), 1));
+    groups.push(merged);
+  });
+  return groups.map(g => g.sort((a, b) => a - b).map(i => works[i]));
+}
 // 同じシリーズの作品同士で、タイトルの違う部分を取り出す方法（上から順に試す）
 const TIER_DIFFS = [
   // 全作品に共通する単語を除く: "… 4th season 喪失編" / "… 4th season 奪還編" → "喪失編" / "奪還編"
@@ -940,26 +1015,57 @@ const TIER_DIFFS = [
   // タイトルでは区別できない: 放送時期
   works => works.map(w => w.season || ""),
 ];
-// 表に載せる全作品のラベルを { id: { lines, px, text } } で返す
-// 長いタイトルの作品が同じ表示になる場合（分割2クールなど）は、2行目に違う部分を表示する
+// 放送時期の表示。グループ内で年が違う場合だけ年も付ける
+function courLabels(group) {
+  const years = new Set(group.map(w => w.cour?.split("-")[0]).filter(Boolean));
+  return group.map(w => w.cour ? (years.size > 1 ? shortSeasonLabel(w.cour) : SEASON_KANJI[w.cour.split("-")[1]]) : (w.courText || ""));
+}
+// 同じシリーズの1作品のラベル。必ず放送時期(cour)を入れ、入る範囲でタイトルの違う部分(diffs)も残す
+function seriesLabel(title, hashtag, cour, diffs) {
+  const two = (head, tail) => ({
+    lines: [head.lines[0], tail.lines[0]], px: Math.min(head.px, tail.px),
+    text: `${head.lines[0]}\n${tail.lines[0]}`, truncated: head.truncated || tail.truncated,
+  });
+  // 1. タイトルと放送時期を1行ずつ  2. タイトルに続けて放送時期（2行に折り返す）
+  const own = two(fitTierText(title, 1, 10), fitTierText(cour, 1, 8));
+  if (!own.truncated) return own;
+  const flow = fitTierText(`${title}／${cour}`, TIER_LABEL_LINES, 9);
+  if (!flow.truncated) return flow;
+  // 3. ハッシュタグ（未登録ならシリーズ名の先頭）と、タイトルの違う部分＋放送時期
+  const head = fitTierText(hashtag || title, 1, 8);
+  const tails = [...diffs.filter(Boolean).map(d => `${d}・${cour}`), cour].map(s => fitTierText(s, 1, 8));
+  const label = two(head, tails.find(x => !x.truncated) ?? tails[tails.length - 1]);
+  // 同じ時期の作品と表示が重なった時に使う、違う部分だけのラベル
+  return { ...label, alt: diffs[0] ? two(head, fitTierText(diffs[0], 1, 8)) : null };
+}
+// 表に載せる全作品のラベルを { uid: { lines, px, text } } で返す
+// 同じシリーズが2つ以上ある場合は、どの作品にも放送時期を付ける（1期だけがシリーズ全体の評価に見えないように）
+// 放送時期も同じなら、長いタイトルが同じ表示にならないよう2行目に違う部分を表示する
 function tierLabels(works, hashtags) {
-  const out = {}, groups = {};
-  for (const w of works) {
-    const hashtag = hashtags?.[w.id];
-    out[w.id] = tierLabel(w.title, hashtag);
-    const key = hashtag ? `#${hashtag}` : out[w.id].text;
-    (groups[key] ??= []).push(w);
-  }
-  for (const group of Object.values(groups)) {
+  const out = {};
+  for (const w of works) out[w.uid] = tierLabel(w.title, hashtags?.[w.id]);
+  for (const group of groupSeries(works, hashtags)) {
+    if (group.length < 2) continue;
+    const cours = courLabels(group);
+    if (new Set(cours).size > 1 && cours.every(Boolean)) {
+      const parts = TIER_DIFFS[0](group);
+      const labels = group.map((w, i) =>
+        seriesLabel(w.title || "", hashtags?.[w.id], cours[i], [parts[i], SEQUEL_RE.exec(w.title || "")?.[0]]));
+      labels.forEach((l, i) => {
+        const dup = labels.some((o, j) => j !== i && o.text === l.text);
+        out[group[i].uid] = (dup && l.alt) || l;
+      });
+      continue;
+    }
     // タイトルが収まっている作品はそのままで区別できるため、収まらない作品と完全に同名の作品だけを対象にする
     const targets = group.map(w => fitTierText(w.title || "", TIER_LABEL_LINES).truncated
       || group.some(o => o !== w && o.title === w.title));
-    if (group.length < 2 || !targets.some(Boolean)) continue;
+    if (!targets.some(Boolean)) continue;
     let chosen = null;
     for (const diff of TIER_DIFFS) {
       const labels = diff(group).map((d, i) => {
         const w = group[i];
-        if (!targets[i] || !d) return { ...out[w.id], truncated: false };
+        if (!targets[i] || !d) return { ...out[w.uid], truncated: false };
         const hashtag = hashtags?.[w.id];
         // 違う部分にシリーズ名が含まれる場合（"無職転生" と "無職転生Ⅱ"）は重ねて表示しない
         if (hashtag && d.toLowerCase().startsWith(hashtag.toLowerCase())) return fitTierText(d, TIER_LABEL_LINES, 8);
@@ -974,7 +1080,7 @@ function tierLabels(works, hashtags) {
       chosen ??= labels;
       if (labels.every(l => !l.truncated)) { chosen = labels; break; }
     }
-    chosen?.forEach((l, i) => { out[group[i].id] = l; });
+    chosen?.forEach((l, i) => { out[group[i].uid] = l; });
   }
   return out;
 }
@@ -1323,16 +1429,17 @@ function App() {
   };
 
   // Tier表: 段内でfrom番目の作品をto番目へ移動して順番を保存（自動保存・同期に載る）
-  const moveInTier = (rating, list, from, to) => {
+  const moveInTier = (list, from, to) => {
     const ordered = list.slice();
     ordered.splice(to, 0, ordered.splice(from, 1)[0]);
     const changed = assignTierPositions(ordered);
     const now = Date.now();
     setItems(prev => {
       const next = { ...prev };
-      for (const id in changed) {
-        if (next[id]) next[id] = { ...next[id], tierOrder: { rating, pos: changed[id] }, updatedAt: now };
-      }
+      ordered.forEach(({ id, uid, slotKey: key, rating }) => {
+        if (!(uid in changed) || !next[id]) return;
+        next[id] = { ...next[id], tierOrder: withTierOrder(next[id], key, rating, changed[uid]), updatedAt: now };
+      });
       return next;
     });
   };
@@ -1387,7 +1494,7 @@ function App() {
   // ── 画像出力（複数ページ対応・感想メモ付き） ────────────────────────────
   const exportImage = async () => {
     // 評価済みのみ対象
-    const exportTargets = visible.filter(x => repRating(x) !== "");
+    const exportTargets = visible.filter(x => ratingFor(x, season) !== "");
     if (exportTargets.length === 0) { showToast("評価済みの作品がありません", "err"); return; }
     showToast(`評価済み ${exportTargets.length} 件の画像を生成中…`, "info", 60000);
 
@@ -1550,8 +1657,8 @@ function App() {
           ctx.fillText(line, ix, cy + 34 + li * 18, iw);
         });
 
-        // 評価バッジ（最も新しいクールの評価を代表表示）
-        const itemRating = repRating(item);
+        // 評価バッジ（開いているクールの評価）
+        const itemRating = ratingFor(item, season);
         if (itemRating && RATING_MAP[itemRating]) {
           const rc = RATING_MAP[itemRating];
           const BW = 40, BH = 24, BY = cy + 74;
@@ -1608,7 +1715,7 @@ function App() {
 
   // ── Tier表 画像出力 ────────────────────────────────────────────────────
   const exportTierImage = async () => {
-    const rated = visible.filter(x => repRating(x) !== "");
+    const rated = tierRated;
     if (rated.length === 0) { showToast("評価済みの作品がありません", "err"); return; }
     showToast(`Tier表を生成中… (${rated.length}件)`, "info", 60000);
 
@@ -1629,17 +1736,18 @@ function App() {
 
     // ── Step1: キャッシュから画像を一括ロード（preloadAniListImages済み） ──
     const imgMap = {};
+    const works = Object.values(Object.fromEntries(rated.map(x => [x.id, x]))); // 同じ作品の画像は1回だけ読み込む
     const [hashtags] = await Promise.all([
       // 取得に失敗しても出力は続ける（長いタイトルは省略表示になる）
-      fetchHashtags(token, rated.map(x => x.id)).catch(() => null),
-      ...rated.map(async item => { imgMap[item.id] = await loadImg(item); }),
+      fetchHashtags(token, [...new Set(tierAll.map(x => x.id))]).catch(() => null),
+      ...works.map(async item => { imgMap[item.id] = await loadImg(item); }),
     ]);
 
-    const labels = tierLabels(rated, hashtags);
+    const labels = tierLabels(tierAll, hashtags);
 
     // ── Step2: レイアウト計算（同じ大きさの枠を左詰めで折り返し配置）──
-    const tiers = RATINGS.filter(r => rated.some(x => repRating(x) === r.id));
-    const tierItems = tiers.map(r => sortInTier(rated.filter(x => repRating(x) === r.id)));
+    const tiers = RATINGS.filter(r => rated.some(x => x.rating === r.id));
+    const tierItems = tiers.map(r => sortInTier(rated.filter(x => x.rating === r.id)));
     const rowHeight = (count, cols) => Math.ceil(count / cols) * (THUMB_H + GAP) - GAP + 12;
     const innerWidth  = cols => cols * (THUMB_W + GAP) - GAP + 12; // 内側余白（左右6px）を含む
     const canvasWidth = cols => PAD * 2 + ROW_LABEL_W + GAP + innerWidth(cols);
@@ -1730,7 +1838,7 @@ function App() {
         }
 
         // 画像の下端に黒帯を重ね、白文字でタイトルを表示
-        const label = labels[item.id];
+        const label = labels[item.uid];
         ctx.font = tierLabelFont(label.px);
         const bandH = label.lines.length * LABEL_LINE_H + 5;
         const bandY = ty + THUMB_H - bandH;
@@ -1765,26 +1873,30 @@ function App() {
   }, [showTierEditor]);
 
   const allItems = Object.values(items);
-  const visible = allItems
+  const matched = allItems // 評価以外の条件で絞り込んだ作品
     .filter(x => {
       if (filterMedia === "tv"    && x.media !== "tv")    return false;
       if (filterMedia === "movie" && x.media !== "movie") return false;
-      if (filterRating === "unrated" && repRating(x) !== "") return false;
-      if (filterRating !== "all" && filterRating !== "unrated" && repRating(x) !== filterRating) return false;
       if (searchQ.trim() && !x.title.toLowerCase().includes(searchQ.trim().toLowerCase())) return false;
       return true;
     })
     .sort((a, b) => {
       // デフォルトはAnnictの作品ID順。評価順で同じ評価の作品どうしもこの順に並べる
       const byId = Number(a.id) - Number(b.id);
-      if (sortKey === "rating") return ((RATING_ORDER[repRating(a)] ?? 99) - (RATING_ORDER[repRating(b)] ?? 99)) || byId;
+      if (sortKey === "rating") return ((RATING_ORDER[ratingFor(a, season)] ?? 99) - (RATING_ORDER[ratingFor(b, season)] ?? 99)) || byId;
       if (sortKey === "title")  return a.title.localeCompare(b.title, "ja");
       return byId;
     });
+  const matchesRating = rating => filterRating === "all" || rating === (filterRating === "unrated" ? "" : filterRating);
+  const visible = matched.filter(x => matchesRating(ratingFor(x, season)));
+  // Tier表に載せる評価（年を開いている時は、1つの作品がクールごとに分かれる）
+  // ラベルは評価で絞り込む前の全体から決める（同じシリーズの片方だけを表示しても放送時期が消えないように）
+  const tierAll = matched.flatMap(x => tierEntries(x, season));
+  const tierRated = tierAll.filter(x => matchesRating(x.rating));
 
   // 並べ替え画面のラベルに使うハッシュタグを取得（失敗時はタイトルの省略表示のまま）
-  const tierIds = showTierEditor ? visible.filter(x => repRating(x) !== "").map(x => x.id).sort().join(",") : "";
-  const editorLabels = showTierEditor ? tierLabels(visible.filter(x => repRating(x) !== ""), tierHashtags) : {};
+  const tierIds = showTierEditor ? [...new Set(tierAll.map(x => x.id))].sort().join(",") : "";
+  const editorLabels = showTierEditor ? tierLabels(tierAll, tierHashtags) : {};
   useEffect(() => {
     if (!tierIds) return;
     let active = true;
@@ -1798,7 +1910,7 @@ function App() {
     : allItems.filter(x => x.media === filterMedia);
   // 評価ごとの件数（絞り込みボタンに表示）
   const ratingCounts = {};
-  mediaFiltered.forEach(x => { const k = repRating(x) || "unrated"; ratingCounts[k] = (ratingCounts[k] ?? 0) + 1; });
+  mediaFiltered.forEach(x => { const k = ratingFor(x, season) || "unrated"; ratingCounts[k] = (ratingCounts[k] ?? 0) + 1; });
   const hasFilter = filterMedia !== "all" || filterRating !== "all" || !!searchQ.trim();
 
   return html`
@@ -1883,7 +1995,7 @@ function App() {
                   }}
                     onClick=${() => {
                       setShowExportMenu(false);
-                      if (visible.some(x => repRating(x) !== "")) setShowTierEditor(true);
+                      if (tierRated.length > 0) setShowTierEditor(true);
                       else showToast("評価済みの作品がありません", "err");
                     }}
                     onMouseEnter=${e => e.target.style.background="var(--surface2)"}
@@ -2054,10 +2166,10 @@ function App() {
             <p>同じ段の中で、左ほど高い評価になるように並べ替えられます（スマホは長押しして移動）。順番は自動保存されます。</p>
             <div class="tier-scroll">
               ${RATINGS.map(r => {
-                const list = sortInTier(visible.filter(x => repRating(x) === r.id));
+                const list = sortInTier(tierRated.filter(x => x.rating === r.id));
                 return list.length > 0 && html`
                   <${TierEditRow} key=${r.id} tier=${r} list=${list} labels=${editorLabels}
-                    onMove=${(from, to) => moveInTier(r.id, list, from, to)} />`;
+                    onMove=${(from, to) => moveInTier(list, from, to)} />`;
               })}
             </div>
             <div class="modal-btns">

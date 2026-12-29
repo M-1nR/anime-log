@@ -919,6 +919,7 @@ function fitLabelLines(ctx, text, maxW, maxLines) {
 // 帯に収まらない長いタイトル（全角約15文字以上）はハッシュタグを使い、未登録なら末尾を省略する
 const TIER_THUMB_W = 94;
 const TIER_LABEL_LINES = 2;
+const TIER_IMAGE_SCALE = 2; // 出力画像の解像度の倍率
 const tierLabelFont = px => `bold ${px}px 'Helvetica Neue', Arial, sans-serif`;
 const labelMeasureCtx = document.createElement("canvas").getContext("2d");
 // 文字列を帯に収める。minPxまで文字を小さくしても収まらなければ末尾を省略する
@@ -1693,8 +1694,13 @@ function App() {
 
     const totalH = canvasHeight(cols);
     const canvas = document.createElement("canvas");
-    canvas.width = CANVAS_W; canvas.height = totalH;
+    // 拡大しても鮮明に見えるよう、レイアウトは変えずに高解像度で描画する
+    // iOS Safariはcanvasの総画素数が約1677万を超えると真っ白になるため、超える場合は倍率を下げる
+    const scale = Math.min(TIER_IMAGE_SCALE, Math.sqrt(16000000 / (CANVAS_W * totalH)));
+    canvas.width = Math.floor(CANVAS_W * scale); canvas.height = Math.floor(totalH * scale);
     const ctx = canvas.getContext("2d");
+    ctx.scale(canvas.width / CANVAS_W, canvas.height / totalH);
+    ctx.imageSmoothingQuality = "high"; // 元画像を縮小する時のギザつきを抑える
 
     // ── Step3: 描画 ──
     ctx.fillStyle = "#f4f5f7";

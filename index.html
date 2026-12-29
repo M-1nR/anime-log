@@ -116,14 +116,10 @@ input,textarea,select,button{font-family:'Noto Sans JP',sans-serif;}
 .card-poster .no-img{width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:32px;background:var(--surface2);}
 .card-info{flex:1;padding:12px 12px 10px;display:flex;flex-direction:column;min-width:0;}
 .card-title{font-family:'Noto Serif JP',serif;font-size:13px;font-weight:700;line-height:1.55;color:var(--text);overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;}
-.card-title.has-badge{padding-right:42px;} /* 右上の評価バッジと重ねない */
 .card-meta{font-size:11px;color:var(--muted);margin-top:auto;padding-top:6px;}
 .card-links{display:flex;gap:5px;margin-top:5px;}
 .card-link{font-size:11px;color:var(--accent);border:1px solid var(--border);border-radius:4px;padding:2px 8px;text-decoration:none;transition:all .15s;font-weight:500;}
 .card-link:hover{background:var(--accent-light);border-color:var(--accent);}
-
-/* 評価バッジ */
-.rating-badge{position:absolute;top:8px;right:8px;min-width:36px;height:30px;border-radius:7px;display:flex;align-items:center;justify-content:center;font-family:'Noto Sans JP',sans-serif;font-size:13px;font-weight:700;box-shadow:0 2px 6px rgba(0,0,0,.2);}
 
 /* カード下部 */
 .card-bottom{padding:10px 12px 12px;display:flex;flex-direction:column;gap:9px;border-top:1px solid var(--border);}
@@ -644,7 +640,6 @@ function AnimeCard({ item, index, onChange, currentSeason }) {
   });
   const idx = Math.min(ci, comments.length - 1);
   const curRating = ratings[idx] ?? "";
-  const ri = RATINGS.find(r => r.id === (repRating(item) || "")); // バッジは最新クールの評価を代表表示
   const setComment = (text) => {
     const next = comments.slice();
     next[idx] = text;
@@ -672,14 +667,13 @@ function AnimeCard({ item, index, onChange, currentSeason }) {
             : html`<div class="no-img">🎞️</div>`}
         </div>
         <div class="card-info">
-          <div class=${`card-title${ri ? " has-badge" : ""}`}>${item.title}</div>
+          <div class="card-title">${item.title}</div>
           <div class="card-meta">${item.season}</div>
           <div class="card-links">
             ${item.site    && html`<a class="card-link" href=${item.site} target="_blank" rel="noreferrer">公式</a>`}
             ${item.twitter && html`<a class="card-link" href=${`https://twitter.com/${item.twitter}`} target="_blank" rel="noreferrer">X</a>`}
           </div>
         </div>
-        ${ri && html`<div class="rating-badge" style=${{ background: ri.bg, color: ri.text }}>${ri.label}</div>`}
       </div>
       <div class="card-bottom">
         <div class="rating-row">

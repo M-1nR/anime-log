@@ -106,8 +106,10 @@ input,textarea,select,button{font-family:'Noto Sans JP',sans-serif;}
 
 /* カードグリッド */
 .card-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;}
-.acard{background:var(--surface);border:1.5px solid var(--border);border-radius:12px;overflow:hidden;display:flex;flex-direction:column;transition:border-color .2s,transform .18s,box-shadow .18s;position:relative;}
+.acard{background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:hidden;display:flex;flex-direction:column;transition:border-color .2s,transform .18s,box-shadow .18s;position:relative;}
 .acard:hover{border-color:var(--accent);transform:translateY(-2px);box-shadow:0 6px 20px rgba(26,86,219,.12);}
+/* 評価済み: 太くした分だけ外へ広げ、評価を付けた時に中身や周りのカードが動かないようにする */
+.acard.rated,.acard.rated:hover{border:2px solid var(--frame);margin:-1px;}
 
 /* カード上部 */
 .card-top{display:flex;height:130px;overflow:hidden;position:relative;}
@@ -640,6 +642,8 @@ function AnimeCard({ item, index, onChange, currentSeason }) {
   });
   const idx = Math.min(ci, comments.length - 1);
   const curRating = ratings[idx] ?? "";
+  // 評価済みのカードは枠線を評価の色にする（Dの灰色は未評価の枠と紛らわしいので濃くする）
+  const frameColor = curRating === "D" ? "#555555" : RATINGS.find(r => r.id === curRating)?.color;
   const setComment = (text) => {
     const next = comments.slice();
     next[idx] = text;
@@ -652,7 +656,8 @@ function AnimeCard({ item, index, onChange, currentSeason }) {
     onChange({ ratings: next });
   };
   return html`
-    <div class="acard" style=${{ animation: `fadeIn .3s ease ${Math.min(index, 20) * 25}ms both` }}>
+    <div class=${`acard${frameColor ? " rated" : ""}`}
+      style=${{ animation: `fadeIn .3s ease ${Math.min(index, 20) * 25}ms both`, "--frame": frameColor }}>
       <div class="card-top">
         <div class="card-poster">
           ${item.image

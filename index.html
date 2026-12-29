@@ -40,7 +40,6 @@ input,textarea,select,button{font-family:'Noto Sans JP',sans-serif;}
 /* ヘッダー */
 .masthead{border-bottom:2px solid var(--border);margin-bottom:28px;padding-bottom:18px;display:flex;align-items:center;gap:16px;justify-content:space-between;flex-wrap:wrap;}
 .masthead-logo{font-family:'Noto Sans JP',sans-serif;font-size:22px;font-weight:700;letter-spacing:1px;color:var(--accent);line-height:1;}
-.masthead-sub{font-size:11px;color:var(--muted);margin-top:3px;letter-spacing:.5px;}
 .user-badge{display:flex;align-items:center;gap:8px;background:var(--surface2);border:1px solid var(--border);border-radius:20px;padding:5px 12px 5px 6px;font-size:13px;color:var(--text-sub);}
 .user-badge img{width:24px;height:24px;border-radius:50%;object-fit:cover;}
 
@@ -1010,17 +1009,35 @@ function fitLabelLines(ctx, text, maxW, maxLines) {
 // 帯に収まらない長いタイトル（全角約15文字以上）はハッシュタグを使い、未登録なら末尾を省略する
 const TIER_THUMB_W = 94;
 const TIER_LABEL_LINES = 2;
+const TIER_ONE_LINE_MIN_PX = 8; // 1行に収めるために小さくする文字の下限
 const TIER_IMAGE_SCALE = 2; // 出力画像の解像度の倍率
 const tierLabelFont = px => `bold ${px}px 'Helvetica Neue', Arial, sans-serif`;
 const labelMeasureCtx = document.createElement("canvas").getContext("2d");
 // 文字列を帯に収める。minPxまで文字を小さくしても収まらなければ末尾を省略する
-function fitTierText(text, maxLines, minPx = 11) {
+function fitTierText(text, maxLines, minPx = 11, maxPx = 11) {
   let label;
-  for (let px = 11; px >= minPx; px--) {
+  for (let px = maxPx; px >= minPx; px--) {
     labelMeasureCtx.font = tierLabelFont(px);
     // 帯の左右に4pxずつ余白を取る
     label = { ...fitLabelLines(labelMeasureCtx, text, TIER_THUMB_W - 8, maxLines), px };
     if (!label.truncated) break;
+  }
+  // あと数文字で1行に収まる場合は、折り返さずに文字を小さくする
+  if (!label.truncated && label.lines.length > 1) {
+    for (let px = label.px - 1; px >= TIER_ONE_LINE_MIN_PX; px--) {
+      const one = fitTierText(text, 1, px, px);
+      if (!one.truncated) return one;
+    }
+    // 2行になる場合は、単語の途中で切れないよう空白の位置で折り返す（左右の長さが近い位置を優先）
+    const words = text.trim().split(/[\s　]+/);
+    const splits = words.slice(1).map((_, i) => [words.slice(0, i + 1).join(" "), words.slice(i + 1).join(" ")])
+      .sort((a, b) => Math.max(a[0].length, a[1].length) - Math.max(b[0].length, b[1].length));
+    for (let px = label.px; maxLines === 2 && px >= Math.min(label.px, 9); px--) {
+      for (const pair of splits) {
+        const [head, tail] = pair.map(t => fitTierText(t, 1, px, px));
+        if (!head.truncated && !tail.truncated) return { lines: pair, truncated: false, px, text: pair.join("") };
+      }
+    }
   }
   return { ...label, text: label.lines.join("") };
 }
@@ -1100,7 +1117,7 @@ function seriesLabel(title, hashtag, cour, diffs) {
     if (!label.truncated) return label;
   }
   // 1. タイトルと放送時期を1行ずつ  2. タイトルに続けて放送時期（2行に折り返す）
-  const own = two(fitTierText(title, 1, 10), fitTierText(cour, 1, 8));
+  const own = two(fitTierText(title, 1, TIER_ONE_LINE_MIN_PX), fitTierText(cour, 1, 8));
   if (cour && !own.truncated) return own;
   const flow = fitTierText(withCour(title), TIER_LABEL_LINES, 9);
   if (!flow.truncated) return flow;
@@ -2031,7 +2048,6 @@ function App() {
       <div class="masthead">
         <div>
           <div class="masthead-logo">ANIME LOG</div>
-          <div class="masthead-sub">季節アニメ 評価ノート</div>
         </div>
         ${user && html`
           <div style=${{ display:"flex", gap:"8px", alignItems:"center", flexWrap:"wrap" }}>
@@ -2079,7 +2095,7 @@ function App() {
             <div style=${{ position:"relative", display:"inline-block" }}>
               <button class="btn btn-ghost btn-sm"
                 onClick=${() => setShowExportMenu(v => !v)}>
-                🖼 画像出力
+                画像出力
               </button>
               ${showExportMenu && html`
                 <div style=${{
@@ -2097,7 +2113,7 @@ function App() {
                     onClick=${() => { setShowExportMenu(false); exportImage(); }}
                     onMouseEnter=${e => e.target.style.background="var(--surface2)"}
                     onMouseLeave=${e => e.target.style.background="transparent"}
-                  >📋 カード形式</button>
+                  >カード形式</button>
                   <div style=${{ height:"1px", background:"var(--border)", margin:"0 8px" }}></div>
                   <button style=${{
                     display:"block", width:"100%", padding:"10px 16px",
@@ -2115,7 +2131,7 @@ function App() {
                     }}
                     onMouseEnter=${e => e.target.style.background="var(--surface2)"}
                     onMouseLeave=${e => e.target.style.background="transparent"}
-                  >🏆 Tier表形式</button>
+                  >Tier表形式</button>
                 </div>
               `}
             </div>
@@ -2277,7 +2293,7 @@ function App() {
           onPointerDown=${e => { tierOverlayDown.current = e.target === e.currentTarget; }}
           onClick=${e => { if (e.target === e.currentTarget && tierOverlayDown.current) setShowTierEditor(false); }}>
           <div class="modal" style=${{ maxWidth:"760px", maxHeight:"85vh", display:"flex", flexDirection:"column" }}>
-            <h3>🏆 Tier表の並べ替え</h3>
+            <h3>Tier表の並べ替え</h3>
             <p>同じ段の中で、左ほど高い評価になるように並べ替えられます（スマホは長押しして移動）。順番は自動保存されます。</p>
             ${Object.keys(editorPlan.series).length > 0 && html`<p>☆を押すと、同じシリーズの中でその1つだけを載せます。もう一度押すと元に戻ります。</p>`}
             <div class="fchips" style=${{ marginBottom:"12px" }}>
@@ -2305,7 +2321,7 @@ function App() {
             </div>
             <div class="modal-btns">
               <button class="btn btn-ghost btn-sm" onClick=${() => setShowTierEditor(false)}>閉じる</button>
-              <button class="btn btn-gold btn-sm" onClick=${exportTierImage}>🖼 画像を作成</button>
+              <button class="btn btn-gold btn-sm" onClick=${exportTierImage}>画像を作成</button>
             </div>
           </div>
         </div>
@@ -2314,7 +2330,7 @@ function App() {
       ${previewImages && html`
         <div class="overlay" onClick=${() => setPreviewImages(null)}>
           <div class="modal" style=${{ maxWidth:"720px", maxHeight:"85vh", display:"flex", flexDirection:"column" }} onClick=${e => e.stopPropagation()}>
-            <h3>🖼 画像プレビュー ${previewImages.length > 1 ? `（${previewImages.length}枚）` : ""}</h3>
+            <h3>画像プレビュー ${previewImages.length > 1 ? `（${previewImages.length}枚）` : ""}</h3>
             <div style=${{ overflowY:"auto", flex:1, display:"flex", flexDirection:"column", gap:"12px", margin:"12px 0" }}>
               ${previewImages.map((img, i) => html`
                 <img key=${i} src=${img.dataUrl}
@@ -2331,7 +2347,7 @@ function App() {
                 setPreviewImages(null);
                 setShowTierEditor(false);
                 if (result === "downloaded") showToast(count > 1 ? `${count}枚のダウンロードを開始しました` : "ダウンロードを開始しました", "ok");
-              }}>${isTouchDevice() ? "⬇ 保存・共有" : "⬇ ダウンロード"}</button>
+              }}>${isTouchDevice() ? "保存・共有" : "ダウンロード"}</button>
             </div>
           </div>
         </div>

@@ -1078,7 +1078,6 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const loadSeq = useRef(0); // 読み込みの通し番号（古い読み込みの結果を捨てるため）
-  const [sortSnapshot, setSortSnapshot] = useState({}); // id -> 読み込み時点のrating順位
 
   const [filterMedia,   setFilterMedia]   = useState("all");
   const [filterRating,  setFilterRating]  = useState("all");
@@ -1298,9 +1297,6 @@ function App() {
       const merged = mergeSaved(fresh, loadSaved(), s);
       enrichImages(merged); // 画像なし作品をOGP→AniListの順で非同期補完
       setItems(merged);
-      const snap = {};
-      Object.values(merged).forEach(x => { snap[x.id] = RATING_ORDER[repRating(x)] ?? 99; });
-      setSortSnapshot(snap);
     } catch (e) {
       if (seq !== loadSeq.current) return;
       setLoadFailed(true);
@@ -1774,13 +1770,11 @@ function App() {
       return true;
     })
     .sort((a, b) => {
-      if (sortKey === "rating") return (RATING_ORDER[repRating(a)] ?? 99) - (RATING_ORDER[repRating(b)] ?? 99);
+      // デフォルトはAnnictの作品ID順。評価順で同じ評価の作品どうしもこの順に並べる
+      const byId = Number(a.id) - Number(b.id);
+      if (sortKey === "rating") return ((RATING_ORDER[repRating(a)] ?? 99) - (RATING_ORDER[repRating(b)] ?? 99)) || byId;
       if (sortKey === "title")  return a.title.localeCompare(b.title, "ja");
-      // デフォルト: 読み込み時点の評価順位で固定（評価変更時に再ソートしない）
-      const ra = sortSnapshot[a.id] ?? 99;
-      const rb = sortSnapshot[b.id] ?? 99;
-      if (ra !== rb) return ra - rb;
-      return 0;
+      return byId;
     });
 
   // 並べ替え画面のラベルに使うハッシュタグを取得（失敗時はタイトルの省略表示のまま）

@@ -1006,13 +1006,16 @@ function seriesName(title) {
 }
 // 同じシリーズの作品をまとめる。ハッシュタグが同じか、シリーズ名が同じか、
 // 片方のシリーズ名の後に区切りを挟んで続く題名（"作品名" と "作品名 ○○編"）なら同じシリーズとみなす
+// 映画とアニメ（TVなど）は、題名が同じでも別のシリーズとして扱う
 function groupSeries(works, hashtags) {
   const groups = [];
   const names = works.map(w => seriesName(w.title).toLowerCase());
   const tags = works.map(w => (hashtags?.[w.id] || "").toLowerCase());
   const extended = (a, b) => a.length >= 2 && b.startsWith(a) && /[\s　:：\-－―~～〜「『【(（]/.test(b[a.length] ?? "");
-  const same = (i, j) => works[i].id === works[j].id || (tags[i] && tags[i] === tags[j])
-    || (names[i] && names[i] === names[j]) || extended(names[i], names[j]) || extended(names[j], names[i]);
+  const isMovie = works.map(w => w.media === "movie");
+  const same = (i, j) => works[i].id === works[j].id || (isMovie[i] === isMovie[j] && (
+    (tags[i] && tags[i] === tags[j]) || (names[i] && names[i] === names[j])
+    || extended(names[i], names[j]) || extended(names[j], names[i])));
   works.forEach((_, i) => {
     const hit = groups.filter(g => g.some(j => same(i, j)));
     const merged = [...hit.flat(), i];
@@ -1115,6 +1118,11 @@ function tierLabels(works, hashtags, groups) {
       if (labels.every(l => !l.truncated)) { chosen = labels; break; }
     }
     chosen?.forEach((l, i) => { out[group[i].uid] = l; });
+  }
+  // アニメの表示（または1行目の作品名）と同じ表示になった映画は、2行目に「映画」と付けて区別する
+  const animeLabels = new Set(works.filter(w => w.media !== "movie").flatMap(w => [out[w.uid].text, out[w.uid].lines[0]]));
+  for (const w of works) {
+    if (w.media === "movie" && animeLabels.has(out[w.uid].text)) out[w.uid] = seriesLabel(w.title || "", hashtags?.[w.id], "映画", []);
   }
   return out;
 }

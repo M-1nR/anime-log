@@ -1298,6 +1298,7 @@ function App() {
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [previewImages,  setPreviewImages]  = useState(null); // [{name, dataUrl, file}] | null
   const [showTierEditor, setShowTierEditor] = useState(false);
+  const [tierPicks, setTierPicks] = useState([]); // Tier表に載せる段（空ならすべて）
   const [tierHashtags,   setTierHashtags]   = useState({}); // 並べ替え画面のラベル用 id -> ハッシュタグ
   const tierOverlayDown = useRef(false); // 背景で押し始めたクリックか（ドラッグの終点が背景でも閉じないため）
   const [showAddSearch,  setShowAddSearch]  = useState(false);
@@ -1832,7 +1833,7 @@ function App() {
     // 取得に失敗しても出力は続ける（長いタイトルは省略表示になる）
     const hashtags = await fetchHashtags(token, [...new Set(tierAll.map(x => x.id))]).catch(() => null);
     const { labels, shown } = tierPlan(tierAll, hashtags);
-    const rated = shown.filter(x => matchesRating(x.rating));
+    const rated = shown.filter(x => inTierPicks(x.rating));
     if (rated.length === 0) { showToast("評価済みの作品がありません", "err"); return; }
     showToast(`Tier表を生成中… (${rated.length}件)`, "info", 60000);
 
@@ -1999,6 +2000,7 @@ function App() {
       return byId;
     });
   const matchesRating = rating => filterRating === "all" || rating === (filterRating === "unrated" ? "" : filterRating);
+  const inTierPicks = rating => tierPicks.length === 0 || tierPicks.includes(rating);
   const visible = matched.filter(x => matchesRating(ratingFor(x, season)));
   // Tier表に載せる評価（年を開いている時は、1つの作品がクールごとに分かれる）
   // ラベルは評価で絞り込む前の全体から決める（同じシリーズの片方だけを表示しても放送時期が消えないように）
@@ -2105,8 +2107,11 @@ function App() {
                   }}
                     onClick=${() => {
                       setShowExportMenu(false);
-                      if (tierAll.some(x => matchesRating(x.rating))) setShowTierEditor(true);
-                      else showToast("評価済みの作品がありません", "err");
+                      if (tierAll.some(x => matchesRating(x.rating))) {
+                        // 評価で絞り込んでいる時は、その段だけを選んだ状態で開く
+                        setTierPicks(filterRating === "all" ? [] : [filterRating]);
+                        setShowTierEditor(true);
+                      } else showToast("評価済みの作品がありません", "err");
                     }}
                     onMouseEnter=${e => e.target.style.background="var(--surface2)"}
                     onMouseLeave=${e => e.target.style.background="transparent"}
@@ -2275,9 +2280,23 @@ function App() {
             <h3>🏆 Tier表の並べ替え</h3>
             <p>同じ段の中で、左ほど高い評価になるように並べ替えられます（スマホは長押しして移動）。順番は自動保存されます。</p>
             ${Object.keys(editorPlan.series).length > 0 && html`<p>☆を押すと、同じシリーズの中でその1つだけを載せます。もう一度押すと元に戻ります。</p>`}
+            <div class="fchips" style=${{ marginBottom:"12px" }}>
+              <span class="fchip-label">載せる段：</span>
+              <button class=${`fchip${tierPicks.length === 0 ? " all-active" : ""}`} aria-pressed=${tierPicks.length === 0}
+                onClick=${() => setTierPicks([])}>すべて</button>
+              ${RATINGS.filter(r => tierAll.some(x => x.rating === r.id)).map(r => {
+                const on = tierPicks.includes(r.id);
+                return html`
+                  <button key=${r.id} class="fchip" aria-pressed=${on}
+                    style=${on
+                      ? { borderColor: r.color, color: r.text, background: r.bg }
+                      : { borderColor: r.color, color: "var(--text)", background: r.color + "26" }}
+                    onClick=${() => setTierPicks(on ? tierPicks.filter(id => id !== r.id) : [...tierPicks, r.id])}>${r.label}</button>`;
+              })}
+            </div>
             <div class="tier-scroll">
               ${RATINGS.map(r => {
-                const list = sortInTier(editorPlan.shown.filter(x => x.rating === r.id && matchesRating(x.rating)));
+                const list = sortInTier(editorPlan.shown.filter(x => x.rating === r.id && inTierPicks(r.id)));
                 return list.length > 0 && html`
                   <${TierEditRow} key=${r.id} tier=${r} list=${list} labels=${editorPlan.labels} series=${editorPlan.series}
                     onToggleRep=${x => toggleTierRep(x, editorPlan.series[x.uid])}

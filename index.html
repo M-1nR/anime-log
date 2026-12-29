@@ -457,11 +457,11 @@ function shownSlotSeasons(item) {
   return normalizeSlots(item).slotSeasons.map((s, i) => s || (i === 0 ? homeSeasonKey(item) : null));
 }
 // 開いているクール/年で最初に表示するスロットの番号
-// そのクールのもの → 年だけが記録されたもの → どれも無ければ最後（それぞれ複数あれば新しい方）
+// 開いているクール/年そのもの → その年に含まれるもの → どれも無ければ最後（それぞれ複数あれば新しい方）
 function slotIndexFor(item, season) {
   const seasons = shownSlotSeasons(item);
-  const inYear = isYearKey(season) ? -1 : seasons.lastIndexOf(season);
-  if (inYear !== -1) return inYear;
+  const exact = seasons.lastIndexOf(season);
+  if (exact !== -1) return exact;
   for (let i = seasons.length - 1; i >= 0; i--) if (seasonMatches(seasons[i], season)) return i;
   return seasons.length - 1;
 }
@@ -472,13 +472,19 @@ function ratingFor(item, season) {
 
 // ── Tier表に載せる単位 ──
 // 1つの作品に複数クールの評価がある場合、年のTier表ではクールごとに分けて載せる
+// ただし、その年全体の評価（年のスロット）を付けていれば、それだけを載せる
 // 順番を保存するためのスロットのキー。クールが分からないスロットは番号で区別する
-const slotKey = (season, i) => season && !isYearKey(season) ? season : `#${i}`;
+const slotKey = (season, i) => season || `#${i}`;
+const lastSlotKey = seasons => slotKey(seasons[seasons.length - 1], seasons.length - 1);
 function tierEntries(item, season) {
   const { ratings } = normalizeSlots(item);
   const seasons = shownSlotSeasons(item);
   const byKey = {}; // 同じクールのスロットが複数あれば新しい方を使う
-  if (isYearKey(season)) {
+  const yearSlot = isYearKey(season) ? seasons.lastIndexOf(season) : -1;
+  const wholeYear = yearSlot !== -1 && ratings[yearSlot] !== "";
+  if (wholeYear) {
+    byKey[season] = yearSlot;
+  } else if (isYearKey(season)) {
     seasons.forEach((s, i) => { if (s === null || seasonMatches(s, season)) byKey[slotKey(s, i)] = i; });
     // この年のスロットが1つもなければ、下でまとめて扱う
     if (!seasons.some(s => seasonMatches(s, season))) for (const k in byKey) delete byKey[k];
@@ -487,15 +493,17 @@ function tierEntries(item, season) {
     const i = slotIndexFor(item, season);
     byKey[slotKey(seasons[i], i)] = i;
   }
-  const lastKey = slotKey(seasons[seasons.length - 1], seasons.length - 1);
+  const lastKey = lastSlotKey(seasons);
   return Object.entries(byKey).filter(([, i]) => ratings[i] !== "").sort((a, b) => a[1] - b[1]).map(([key, i]) => {
-    // 放送時期: 評価したクール。分からない場合、先頭は作品自身の放送クール、2つ目以降は番号
-    const cour = key[0] !== "#" ? key : i === 0 ? homeSeasonKey(item) : null;
+    // 放送時期: 評価したクール。年の評価と先頭のスロットは作品自身の放送クール、それ以外で分からなければ番号
+    const useHome = i === 0 || isYearKey(key);
+    const cour = key[0] !== "#" && !isYearKey(key) ? key : useHome ? homeSeasonKey(item) : null;
     return {
       ...item, uid: `${item.id}|${key}`, slotKey: key, rating: ratings[i],
-      cour, courText: cour ? null : i === 0 ? item.season : `感想${i + 1}`,
+      cour, courText: cour ? null : useHome ? item.season : `感想${i + 1}`,
       order: tierOrderOf(item, key, lastKey),
-      isRep: item.tierOrder?.rep === key,
+      // 年の評価は作品全体の評価なので、どのクールで代表に選んでいても引き継ぐ
+      isRep: wholeYear ? !!item.tierOrder?.rep : item.tierOrder?.rep === key,
     };
   });
 }
@@ -510,11 +518,37 @@ function tierOrderOf(item, key, lastKey) {
 }
 // 1つのスロットの順番を書き換えたtierOrderを返す
 function withTierOrder(item, key, rating, pos) {
-  const seasons = shownSlotSeasons(item);
-  const lastKey = slotKey(seasons[seasons.length - 1], seasons.length - 1);
+  const lastKey = lastSlotKey(shownSlotSeasons(item));
   const o = item.tierOrder;
-  const cours = { ...(o?.cours ?? (Number.isFinite(o?.pos) ? { [lastKey]: { rating: o.rating, pos: o.pos } } : {})), [key]: { rating, pos } };
+  const cours = { ...tierCours(item), [key]: { rating, pos } };
   return { ...cours[lastKey], cours, ...(o?.rep ? { rep: o.rep } : {}) };
+}
+// 全スロットの順番 { [slotKey]: { rating, pos } }
+function tierCours(item) {
+  const o = item.tierOrder;
+  return o?.cours ?? (Number.isFinite(o?.pos) ? { [lastSlotKey(shownSlotSeasons(item))]: { rating: o.rating, pos: o.pos } } : {});
+}
+// 感想・評価のスロットを1つ追加した内容を返す
+// 年のスロットには、その年の最新の評価とTier表での順番を複製する（そこから年全体の評価として調整できる）
+function addSlot(item, season) {
+  const { comments, ratings, slotSeasons } = normalizeSlots(item);
+  const seasons = shownSlotSeasons(item);
+  const cours = { ...tierCours(item) };
+  let rating = "";
+  if (isYearKey(season)) {
+    const rated = ratings.map((_, i) => i).filter(i => ratings[i] !== "");
+    const src = rated.filter(i => seasonMatches(seasons[i], season)).pop() ?? rated.pop();
+    if (src !== undefined) {
+      rating = ratings[src];
+      const order = cours[slotKey(seasons[src], src)];
+      if (order) cours[season] = order;
+    }
+  }
+  const next = { comments: [...comments, ""], ratings: [...ratings, rating], slotSeasons: [...slotSeasons, season] };
+  if (Object.keys(cours).length > 0) {
+    next.tierOrder = { ...cours[season], cours, ...(item.tierOrder?.rep ? { rep: item.tierOrder.rep } : {}) };
+  }
+  return next;
 }
 // シリーズの代表に選ぶ（keyがnullなら選択を外す）。順番はそのまま残す
 function withTierRep(item, key) {
@@ -768,9 +802,14 @@ function AnimeCard({ item, index, onChange, currentSeason }) {
               title=${shownSeasons[i] ? (SEASON_FULL_LABEL[shownSeasons[i]] ?? shownSeasons[i]) : `感想 ${i + 1}`}
               onClick=${() => setCi(i)}>${shownSeasons[i] ? shortSeasonLabel(shownSeasons[i]) : (i + 1)}</button>
           `)}
-          <button class="ctab" title="感想スロットを追加（年間アニメのクール別感想・評価などに）"
+          <button class="ctab" title=${isYearKey(currentSeason)
+              ? `${currentSeason}年全体の感想・評価を追加（最新の評価を引き継ぎます）`
+              : "感想スロットを追加（年間アニメのクール別感想・評価などに）"}
             onClick=${() => {
-              onChange({ comments: [...comments, ""], ratings: [...ratings, ""], slotSeasons: [...slotSeasons, currentSeason] });
+              // 年全体の感想は1つだけ。すでにあればそれを開く
+              const existing = isYearKey(currentSeason) ? shownSeasons.lastIndexOf(currentSeason) : -1;
+              if (existing !== -1) { setCi(existing); return; }
+              onChange(addSlot(item, currentSeason));
               setCi(comments.length);
             }}>＋</button>
           ${comments.length > 1 && html`

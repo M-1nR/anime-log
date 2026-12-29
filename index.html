@@ -63,7 +63,8 @@ input,textarea,select,button{font-family:'Noto Sans JP',sans-serif;}
 .controls select{background:var(--surface);border:1.5px solid var(--border);border-radius:8px;padding:8px 12px;color:var(--text);font-size:13px;outline:none;cursor:pointer;}
 .controls select:focus{border-color:var(--accent);}
 .controls select option{background:var(--surface);}
-.sep{width:1px;height:26px;background:var(--border);flex-shrink:0;}
+.btn-icon{font-size:16px;line-height:1;padding:8px 11px;}
+.controls-actions{display:flex;gap:10px;margin-left:auto;}
 
 /* 検索・並び替え */
 .search-row{display:flex;gap:8px;margin-bottom:16px;align-items:center;flex-wrap:wrap;}
@@ -73,6 +74,13 @@ input,textarea,select,button{font-family:'Noto Sans JP',sans-serif;}
 .sort-btn{padding:5px 11px;border-radius:6px;border:1.5px solid var(--border);background:var(--surface);color:var(--text-sub);font-size:12px;cursor:pointer;transition:all .15s;}
 .sort-btn:hover{border-color:var(--accent);color:var(--accent);}
 .sort-btn.active{background:var(--accent-light);color:var(--accent);border-color:var(--accent);font-weight:700;}
+@media (max-width:600px){
+  .controls-actions{width:100%;}
+  .controls-actions>*{flex:1;}
+  .controls-actions .btn{width:100%;}
+  .search-row .inp{flex-basis:100%;max-width:none;}
+  .sort-row{margin-left:0;}
+}
 
 /* メディアタブ */
 .media-tabs{display:flex;gap:0;margin-bottom:20px;border-bottom:2px solid var(--border);}
@@ -87,15 +95,10 @@ input,textarea,select,button{font-family:'Noto Sans JP',sans-serif;}
 .fchip:hover{border-color:var(--accent);color:var(--accent);}
 .fchip.all-active{border-color:var(--accent);color:var(--accent);background:var(--accent-light);}
 
-/* 統計 */
-.stats{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px;}
-.stat-pill{display:flex;align-items:center;gap:6px;background:var(--surface);border:1px solid var(--border);border-radius:20px;padding:5px 12px;font-size:12px;font-weight:500;box-shadow:0 1px 3px rgba(0,0,0,.06);}
-.stat-badge{width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:900;line-height:1;font-family:'Helvetica Neue',Arial,sans-serif;}
+.fchip-count{margin-left:5px;font-weight:500;opacity:.7;}
 
-/* 保存バー */
-.save-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--gold-bg);border:1px solid #e6c84a;border-radius:10px;padding:10px 16px;margin-bottom:20px;}
-.save-bar-text{font-size:12px;color:#7a6010;flex:1;}
-.save-indicator{font-size:11px;color:var(--ok);font-weight:700;}
+/* 同期エラーの警告 */
+.save-bar{font-size:12px;color:#7a6010;background:var(--gold-bg);border:1px solid #e6c84a;border-radius:10px;padding:10px 16px;margin-bottom:20px;}
 
 /* カウント */
 .list-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:8px;}
@@ -123,15 +126,6 @@ input,textarea,select,button{font-family:'Noto Sans JP',sans-serif;}
 
 /* カード下部 */
 .card-bottom{padding:10px 12px 12px;display:flex;flex-direction:column;gap:9px;border-top:1px solid var(--border);}
-
-/* 視聴トグル */
-.watched-row{display:flex;align-items:center;}
-.toggle-label{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12px;color:var(--text-sub);user-select:none;font-weight:500;}
-.toggle-label input{display:none;}
-.toggle-box{width:36px;height:20px;border-radius:10px;background:var(--border);border:1.5px solid var(--border-strong);position:relative;transition:background .2s,border-color .2s;flex-shrink:0;}
-.toggle-box::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:transform .18s;}
-.toggle-label input:checked+.toggle-box{background:var(--ok);border-color:var(--ok);}
-.toggle-label input:checked+.toggle-box::after{transform:translateX(16px);}
 
 /* 評価ボタン */
 .rating-row{display:flex;gap:4px;}
@@ -334,25 +328,6 @@ function pickRestImage(images) {
          images.twitter?.normal_avatar_url || null;
 }
 
-// 選択クールが属する年の全クールを返す
-// 選択クールの視聴状態を取得するクエリ
-const Q_SEASON_WITH_LIB = `
-query($seasons:[String!]!, $after:String){
-  viewer{
-    libraryEntries(states:[WATCHING, WATCHED], first:2000){
-      nodes{ work{ annictId } }
-    }
-  }
-  searchWorks(seasons:$seasons, orderBy:{field:WATCHERS_COUNT,direction:DESC}, first:100, after:$after){
-    pageInfo{ hasNextPage endCursor }
-    nodes{
-      annictId title seasonName seasonYear media
-      image{ recommendedImageUrl }
-      officialSiteUrl twitterUsername
-    }
-  }
-}`;
-
 // 自分のライブラリ（視聴中/視聴済み）を指定クール/年で直接取得するクエリ
 const Q_LIBRARY_BY_SEASON = `
 query($seasons:[String!], $after:String){
@@ -370,13 +345,24 @@ query($seasons:[String!], $after:String){
   }
 }`;
 
+// 作品IDのうち指定クール/年に該当するものを取得するクエリ
+const Q_WORKS_BY_IDS = `
+query($ids:[Int!]!, $seasons:[String!]){
+  searchWorks(annictIds:$ids, seasons:$seasons, first:100){
+    nodes{
+      annictId title seasonName seasonYear media
+      image{ recommendedImageUrl }
+      officialSiteUrl twitterUsername
+    }
+  }
+}`;
+
 // タイトル検索クエリ（手動追加用）
 const Q_SEARCH_WORKS = `
 query($title:String!){
   searchWorks(titles:[$title], orderBy:{field:WATCHERS_COUNT,direction:DESC}, first:10){
     nodes{
       annictId title seasonName seasonYear media
-      viewerStatusState
       image{ recommendedImageUrl }
       officialSiteUrl twitterUsername
     }
@@ -415,7 +401,7 @@ function pickImage(image) {
   return image.recommendedImageUrl || null;
 }
 
-function workToItem(w, watched = false, homeSeason = null) {
+function workToItem(w, homeSeason = null) {
   // 年単位で開いている場合は、作品自身のクールを感想スロットに紐付ける
   if (isYearKey(homeSeason) && w.seasonYear && w.seasonName) {
     homeSeason = `${w.seasonYear}-${String(w.seasonName).toLowerCase()}`;
@@ -427,7 +413,7 @@ function workToItem(w, watched = false, homeSeason = null) {
     site: w.officialSiteUrl ?? null,
     twitter: w.twitterUsername ?? null,
     media: (w.media ?? "TV").toLowerCase(),
-    ratings: [""], comments: [""], slotSeasons: [homeSeason], watched: watched === true,
+    ratings: [""], comments: [""], slotSeasons: [homeSeason],
   };
 }
 
@@ -532,12 +518,12 @@ function mergeSaved(items, saved, currentSeason) {
   for (const id in items) {
     const s = saved[id];
     if (s?._manual) {
-      // 手動追加アイテムはsavedの内容を優先（watched含む全フィールドを復元、idを保証）
+      // 手動追加アイテムはsavedの内容を優先（全フィールドを復元、idを保証）
       next[id] = { ...items[id], ...s, id, ...normalizeSlots(s) };
     } else {
-      // 通常アイテム: watched はAPIから取得、rating/commentのみ復元
+      // 通常アイテム: 作品情報はAPIの内容を使い、評価・感想・順番のみ復元
       // updatedAtも引き継ぐ（失うと同期時に端末間の新旧を判定できず、古い評価で上書きされる）
-      next[id] = { ...items[id], ...(s ? { ...normalizeSlots(s), tierOrder: s.tierOrder, updatedAt: s.updatedAt } : {}), watched: items[id].watched === true };
+      next[id] = { ...items[id], ...(s ? { ...normalizeSlots(s), tierOrder: s.tierOrder, updatedAt: s.updatedAt } : {}) };
     }
   }
   // APIにない手動追加アイテムをsavedから復元（idを保証）
@@ -556,12 +542,12 @@ function mergeSaved(items, saved, currentSeason) {
 function extractSaveable(items) {
   const out = {};
   for (const id in items) {
-    const { ratings, comments, slotSeasons, _manual, title, season, image, site, twitter, media, watched, addedSeasons, tierOrder, updatedAt } = items[id];
+    const { ratings, comments, slotSeasons, _manual, title, season, image, site, twitter, media, addedSeasons, tierOrder, updatedAt } = items[id];
     if (_manual) {
       // 手動追加アイテムは作品情報ごと保存（idも含める）
       out[id] = { id, ratings: ratings ?? [""], comments: comments ?? [""], slotSeasons: slotSeasons ?? [null],
                   _manual: true, addedSeasons, tierOrder, updatedAt,
-                  title, season, image, site, twitter, media, watched: watched === true };
+                  title, season, image, site, twitter, media };
     } else if (hasAnyRating(ratings) || hasAnyComment(comments)) {
       out[id] = { ratings, comments, slotSeasons, tierOrder, updatedAt };
     }
@@ -633,6 +619,9 @@ function TierEditRow({ tier, list, labels, onMove }) {
 
 // ── AnimeCard ──────────────────────────────────────────────────────────────
 
+// 絞り込みボタンに付ける件数（0件は表示しない）
+const Count = ({ n }) => n ? html`<span class="fchip-count">${n}</span>` : null;
+
 function AnimeCard({ item, index, onChange, currentSeason }) {
   if (!item || !item.id) return null; // 不正なitemは描画しない
   const comments = (item.comments && item.comments.length > 0) ? item.comments : [""];
@@ -692,13 +681,6 @@ function AnimeCard({ item, index, onChange, currentSeason }) {
         ${ri && html`<div class="rating-badge" style=${{ background: ri.bg, color: ri.text }}>${ri.label}</div>`}
       </div>
       <div class="card-bottom">
-        <div class="watched-row">
-          <label class="toggle-label">
-            <input type="checkbox" checked=${!!item.watched} onChange=${e => onChange({ watched: e.target.checked })} />
-            <div class="toggle-box"></div>
-            視聴済み
-          </label>
-        </div>
         <div class="rating-row">
           ${RATINGS.map(r => html`
             <button key=${r.id}
@@ -1099,17 +1081,15 @@ function App() {
   const [season,  setSeason]  = useState(CURRENT_SEASON);
   const [items,   setItems]   = useState({});
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const loadSeq = useRef(0); // 読み込みの通し番号（古い読み込みの結果を捨てるため）
   const [sortSnapshot, setSortSnapshot] = useState({}); // id -> 読み込み時点のrating順位
 
   const [filterMedia,   setFilterMedia]   = useState("all");
   const [filterRating,  setFilterRating]  = useState("all");
-  const [filterWatched, setFilterWatched] = useState("all");
   const [sortKey,  setSortKey]  = useState("default");
   const [searchQ,  setSearchQ]  = useState("");
-  const [savedAt,    setSavedAt]    = useState(null);
   const [syncFailed, setSyncFailed] = useState(false); // サーバーの保存データを読み込めず、同期を止めている状態
-  const [hasNextPage, setHasNextPage] = useState(false);
-  const [endCursor,   setEndCursor]   = useState(null);
 
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [previewImages,  setPreviewImages]  = useState(null); // [{name, dataUrl, file}] | null
@@ -1142,7 +1122,6 @@ function App() {
     Object.assign(next, current);
     // localStorageに保存（オフライン・フォールバック）
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    setSavedAt(new Date());
     // サーバーにも保存（ログイン中のみ・2秒デバウンス）
     if (tokenRef.current) {
       if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -1214,22 +1193,19 @@ function App() {
 
   const clearToken = () => {
     setToken(""); setUser(null); setTokenState("idle");
+    loadSeq.current++; setLoading(false); // 読み込み中の結果を捨てる
     tokenRef.current = "";
     setTokenInput(""); setItems({});
     localStorage.removeItem(TOKEN_KEY);
     showToast("ログアウトしました", "info");
   };
 
-  // 共通: GraphQLレスポンスからアイテムをビルドしてlocalStorageとマージ
-  const buildAndSetItems = async (tok, nodes, libIds, prevItems = {}, seasonKey = null) => {
-    const seasonWorkIds = new Set(nodes.map(w => String(w.annictId)));
-    // libIdsに含まれるもの全てを視聴済みとする（交差を取らない）
-    const watchedIds = libIds;
-    const fresh = { ...prevItems };
+  // GraphQLレスポンスの作品一覧から表示用のアイテムを作る
+  const buildItems = async (tok, nodes, seasonKey) => {
+    const fresh = {};
     nodes.forEach(w => {
       const id = String(w.annictId);
-      if (!fresh[id]) fresh[id] = workToItem(w, watchedIds.has(id), seasonKey);
-      else fresh[id] = { ...fresh[id], watched: fresh[id].watched || watchedIds.has(id) };
+      if (!fresh[id]) fresh[id] = workToItem(w, seasonKey);
     });
     // 画像がない作品をREST APIで補完（per_page上限50に合わせて50件ずつ分割）
     const noImageIds = Object.values(fresh).filter(x => !x.image).map(x => x.id);
@@ -1284,111 +1260,64 @@ function App() {
     }
   }, []);
 
+  // 指定クール/年の、自分が見た作品（視聴中・視聴済み）をすべて取得する
+  const fetchLibraryWorks = async (tok, seasons) => {
+    let after = null, works = [];
+    for (let page = 0; page < 20; page++) {
+      const d = await gqlFetch(tok, Q_LIBRARY_BY_SEASON, { seasons, after });
+      const conn = d?.viewer?.libraryEntries;
+      works = works.concat((conn?.nodes ?? []).map(n => n.work).filter(Boolean));
+      if (!conn?.pageInfo?.hasNextPage) break;
+      after = conn.pageInfo.endCursor;
+    }
+    return works;
+  };
+
+  // 評価・感想を付けた作品のうち、指定クール/年のものを取得する
+  // （Annictで視聴中・視聴済みにしていない作品の評価が画面から消えないようにするため。
+  //   手動追加の作品は保存データから復元されるので対象外）
+  const fetchRecordedWorks = async (tok, seasons) => {
+    const saved = loadSaved();
+    const ids = Object.keys(saved).filter(id => {
+      if (saved[id]._manual) return false;
+      const { ratings, comments } = normalizeSlots(saved[id]);
+      return hasAnyRating(ratings) || hasAnyComment(comments);
+    }).map(Number).filter(Number.isInteger);
+    const chunks = [];
+    for (let i = 0; i < ids.length; i += 100) chunks.push(ids.slice(i, i + 100));
+    const res = await Promise.all(chunks.map(c => gqlFetch(tok, Q_WORKS_BY_IDS, { ids: c, seasons })));
+    return res.flatMap(d => d?.searchWorks?.nodes ?? []);
+  };
+
   const fetchSeason = useCallback(async (tok, s) => {
     if (!tok) return;
+    const seq = ++loadSeq.current;
+    setItems({});
     setLoading(true);
-    setHasNextPage(false);
-    setEndCursor(null);
+    setLoadFailed(false);
     try {
-      const d = await gqlFetch(tok, Q_SEASON_WITH_LIB, { seasons: seasonsToQuery(s), after: null });
-      const libIds = new Set(
-        (d.viewer?.libraryEntries?.nodes ?? []).map(n => String(n.work.annictId))
-      );
-      const nodes = d?.searchWorks?.nodes ?? [];
-      const pi    = d?.searchWorks?.pageInfo ?? {};
-      const saved = loadSaved();
-      const fresh = await buildAndSetItems(tok, nodes, libIds, {}, s);
-      const merged = mergeSaved(fresh, saved, s);
-      enrichImages(merged); // 画像なし作品をAniList→OGPの順で非同期補完
-      // 手動追加アイテムの視聴状態もAnnictのライブラリと突合して更新
-      for (const id in merged) {
-        if (merged[id]._manual) {
-          merged[id] = { ...merged[id], watched: libIds.has(id) };
-        }
-      }
+      const seasons = seasonsToQuery(s);
+      const [library, recorded] = await Promise.all([fetchLibraryWorks(tok, seasons), fetchRecordedWorks(tok, seasons)]);
+      const fresh = await buildItems(tok, [...library, ...recorded], s);
+      if (seq !== loadSeq.current) return; // 読み込み中に別のクールへ切り替えた
+      const merged = mergeSaved(fresh, loadSaved(), s);
+      enrichImages(merged); // 画像なし作品をOGP→AniListの順で非同期補完
       setItems(merged);
       const snap = {};
       Object.values(merged).forEach(x => { snap[x.id] = RATING_ORDER[repRating(x)] ?? 99; });
       setSortSnapshot(snap);
-      setHasNextPage(pi.hasNextPage ?? false);
-      setEndCursor(pi.endCursor ?? null);
-      showToast(`${nodes.length} 件読み込みました`, "ok");
-    } catch (e) { showToast(e.message, "err"); }
-    finally { setLoading(false); }
+    } catch (e) {
+      if (seq !== loadSeq.current) return;
+      setLoadFailed(true);
+      showToast(e.message, "err");
+    } finally {
+      if (seq === loadSeq.current) setLoading(false);
+    }
   }, []);
 
-  const fetchMore = useCallback(async () => {
-    if (!token || !endCursor || loading) return;
-    setLoading(true);
-    try {
-      const d = await gqlFetch(token, Q_SEASON_WITH_LIB, { seasons: seasonsToQuery(season), after: endCursor });
-      const libIds = new Set(
-        (d.viewer?.libraryEntries?.nodes ?? []).map(n => String(n.work.annictId))
-      );
-      const nodes = d?.searchWorks?.nodes ?? [];
-      const pi    = d?.searchWorks?.pageInfo ?? {};
-      const fresh = await buildAndSetItems(token, nodes, libIds, {}, season);
-      // fetchMoreでは追加のsearchWorksのみ（extraNodesは初回fetchで取得済み）
-      const moreMerged = mergeSaved(fresh, loadSaved(), season);
-      enrichImages(moreMerged);
-      setItems(prev => ({ ...prev, ...moreMerged }));
-      setHasNextPage(pi.hasNextPage ?? false);
-      setEndCursor(pi.endCursor ?? null);
-      showToast(`さらに ${nodes.length} 件読み込みました`, "ok");
-    } catch (e) { showToast(e.message, "err"); }
-    finally { setLoading(false); }
-  }, [token, season, endCursor, loading]);
-
   useEffect(() => {
-    if (token) { setItems({}); fetchSeason(token, season); }
+    if (token) fetchSeason(token, season);
   }, [token, season]);
-
-  // 通年で「視聴済み」絞り込み中は、自分のライブラリを年で直接取得して取りこぼしを防ぐ
-  // （searchWorksの視聴者数順100件に入らない視聴済み作品も取得できる）
-  const watchedLoadedKey = useRef(null);
-  useEffect(() => {
-    if (filterWatched !== "watched" || !token || !isYearKey(season)) return; // 通年のときだけライブラリ直接取得
-    const key = `${token.slice(-6)}|${season}`;
-    if (watchedLoadedKey.current === key) return;
-    watchedLoadedKey.current = key;
-    (async () => {
-      setLoading(true);
-      try {
-        let after = null, nodes = [];
-        for (let page = 0; page < 20; page++) {
-          const d = await gqlFetch(token, Q_LIBRARY_BY_SEASON, { seasons: seasonsToQuery(season), after });
-          const conn = d?.viewer?.libraryEntries;
-          nodes = nodes.concat((conn?.nodes ?? []).map(n => n.work).filter(Boolean));
-          if (!conn?.pageInfo?.hasNextPage) break;
-          after = conn.pageInfo.endCursor;
-        }
-        const libIds = new Set(nodes.map(w => String(w.annictId)));
-        const fresh = await buildAndSetItems(token, nodes, libIds, {}, season);
-        const merged = mergeSaved(fresh, loadSaved(), season);
-        enrichImages(merged);
-        // 既に表示中の作品は上書きせず、足りない作品だけ追加する
-        setItems(prev => {
-          const next = { ...prev };
-          for (const id in merged) if (!next[id]) next[id] = merged[id];
-          return next;
-        });
-        showToast(`視聴済み ${nodes.length} 件を取得しました`, "ok");
-      } catch (e) {
-        watchedLoadedKey.current = null; // 失敗時は再選択で再試行できるように戻す
-        showToast(e.message, "err");
-      } finally { setLoading(false); }
-    })();
-  }, [filterWatched, token, season]);
-
-  // 単一クールで「視聴済み」絞り込み中は、残りのページを自動で最後まで読み込む
-  // （同じカーソルで再試行しないよう記録し、エラー時の無限ループを防ぐ）
-  const autoMoreCursor = useRef(null);
-  useEffect(() => {
-    if (filterWatched !== "watched" || isYearKey(season) || !token || !hasNextPage || loading || !endCursor) return;
-    if (autoMoreCursor.current === endCursor) return;
-    autoMoreCursor.current = endCursor;
-    fetchMore();
-  }, [filterWatched, season, token, hasNextPage, loading, endCursor, fetchMore]);
 
   // updatedAtはユーザー操作による更新時刻。サーバー同期時にどちらのデータが新しいか判定するために使う
   // （リンク切れ画像の自動差し替えはユーザー操作ではないため、更新時刻を変えない）
@@ -1411,6 +1340,8 @@ function App() {
       return next;
     });
   };
+
+  const closeAddSearch = () => { setShowAddSearch(false); setAddResults([]); setAddQuery(""); };
 
   // 手動追加: タイトル検索
   const doAddSearch = async () => {
@@ -1446,8 +1377,6 @@ function App() {
       twitter: w.twitterUsername ?? null,
       media: (w.media ?? "TV").toLowerCase(),
       ratings, comments, slotSeasons,
-      // Annict上のステータス（WATCHING/WATCHED）を視聴済みとして反映
-      watched: w.viewerStatusState === "WATCHING" || w.viewerStatusState === "WATCHED",
       _manual: true,
       addedSeasons, // 追加時に開いていたクールタブの積み上げ。これらのクールタブでのみ表示
       updatedAt: Date.now(),
@@ -1846,8 +1775,6 @@ function App() {
       if (filterMedia === "movie" && x.media !== "movie") return false;
       if (filterRating === "unrated" && repRating(x) !== "") return false;
       if (filterRating !== "all" && filterRating !== "unrated" && repRating(x) !== filterRating) return false;
-      if (filterWatched === "watched"   && !x.watched) return false;
-      if (filterWatched === "unwatched" &&  x.watched) return false;
       if (searchQ.trim() && !x.title.toLowerCase().includes(searchQ.trim().toLowerCase())) return false;
       return true;
     })
@@ -1875,10 +1802,10 @@ function App() {
   const mediaFiltered = filterMedia === "all"
     ? allItems
     : allItems.filter(x => x.media === filterMedia);
-  const stats = RATINGS.map(r => ({ ...r, count: mediaFiltered.filter(x => repRating(x) === r.id).length })).filter(r => r.count > 0);
-  const ratedCount   = mediaFiltered.filter(x => repRating(x) !== "").length;
-  const watchedCount = mediaFiltered.filter(x => x.watched).length;
-  const fmtTime = d => d ? `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}` : "";
+  // 評価ごとの件数（絞り込みボタンに表示）
+  const ratingCounts = {};
+  mediaFiltered.forEach(x => { const k = repRating(x) || "unrated"; ratingCounts[k] = (ratingCounts[k] ?? 0) + 1; });
+  const hasFilter = filterMedia !== "all" || filterRating !== "all" || !!searchQ.trim();
 
   return html`
     <div class="wrap">
@@ -1922,108 +1849,61 @@ function App() {
           </details>
         </div>
       `}
-      ${token && tokenState === "ok" && html`
-        <div class="token-wrap">
-          <div class="ok-text" style=${{ marginTop:0 }}>✓ ログイン済み（次回から自動ログイン）</div>
-        </div>
-      `}
-
       ${token && html`
         <div class="controls">
           <select value=${season} onChange=${e => setSeason(e.target.value)}>
             ${SEASONS.map(s => html`<option key=${s.value} value=${s.value}>${s.label}</option>`)}
           </select>
-          <button class="btn btn-ghost btn-sm"
-            onClick=${() => { setItems({}); fetchSeason(token, season); }}
-            disabled=${loading}>
-            ${loading ? "読込中…" : "🔄 再読込"}
-          </button>
-          <div class="sep"></div>
-          <button class="btn btn-ghost btn-sm"
-            onClick=${() => { setItems({}); fetchSeason(token, season); }}
-            disabled=${loading}>
-            📚 視聴状態を再取得
-          </button>
-          <div class="sep"></div>
-          <button class="btn btn-ghost btn-sm" onClick=${() => setShowAddSearch(true)}>＋ 作品を追加</button>
-          <button class="btn btn-ghost btn-sm" style=${{ color:"var(--err)", borderColor:"rgba(192,57,43,.3)" }}
-            onClick=${() => {
-              if (!confirm("手動追加した作品をリセットしますか？\n（評価・感想はそのまま保持されます）")) return;
-              // _manualアイテムをlocalStorageから削除（rating/commentは保持）
-              const saved = loadSaved();
-              const cleaned = {};
-              for (const id in saved) {
-                if (saved[id]._manual) {
-                  // 評価・感想があれば通常アイテムとして残す
-                  const { comments: cms, ratings: rts, slotSeasons: sls } = normalizeSlots(saved[id]);
-                  if (hasAnyRating(rts) || hasAnyComment(cms)) {
-                    cleaned[id] = { ratings: rts, comments: cms, slotSeasons: sls };
-                  }
-                } else {
-                  cleaned[id] = saved[id];
-                }
-              }
-              localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
-              // itemsから_manualアイテムを除去
-              setItems(prev => {
-                const next = {};
-                for (const id in prev) {
-                  if (!prev[id]._manual) next[id] = prev[id];
-                }
-                return next;
-              });
-              showToast("手動追加した作品をリセットしました", "ok");
-            }}>
-            ↺ 追加リセット
-          </button>
-          <div style=${{ position:"relative", display:"inline-block" }}>
-            <button class="btn btn-ghost btn-sm"
-              onClick=${() => setShowExportMenu(v => !v)}>
-              🖼 画像出力 ▾
-            </button>
-            ${showExportMenu && html`
-              <div style=${{
-                position:"absolute", top:"100%", left:0, marginTop:"4px",
-                background:"var(--surface)", border:"1.5px solid var(--border)",
-                borderRadius:"10px", boxShadow:"0 4px 16px rgba(0,0,0,.12)",
-                zIndex:100, minWidth:"160px", overflow:"hidden"
-              }}>
-                <button style=${{
-                  display:"block", width:"100%", padding:"10px 16px",
-                  background:"transparent", border:"none", textAlign:"left",
-                  cursor:"pointer", fontSize:"13px", color:"var(--text)",
-                  fontFamily:"'Noto Sans JP',sans-serif", fontWeight:"500"
-                }}
-                  onClick=${() => { setShowExportMenu(false); exportImage(); }}
-                  onMouseEnter=${e => e.target.style.background="var(--surface2)"}
-                  onMouseLeave=${e => e.target.style.background="transparent"}
-                >📋 カード形式</button>
-                <div style=${{ height:"1px", background:"var(--border)", margin:"0 8px" }}></div>
-                <button style=${{
-                  display:"block", width:"100%", padding:"10px 16px",
-                  background:"transparent", border:"none", textAlign:"left",
-                  cursor:"pointer", fontSize:"13px", color:"var(--text)",
-                  fontFamily:"'Noto Sans JP',sans-serif", fontWeight:"500"
-                }}
-                  onClick=${() => {
-                    setShowExportMenu(false);
-                    if (visible.some(x => repRating(x) !== "")) setShowTierEditor(true);
-                    else showToast("評価済みの作品がありません", "err");
+          <button class="btn btn-ghost btn-sm btn-icon" title="再読み込み" aria-label="再読み込み"
+            onClick=${() => fetchSeason(token, season)} disabled=${loading}>↻</button>
+          <div class="controls-actions">
+            <button class="btn btn-ghost btn-sm" onClick=${() => setShowAddSearch(true)}>＋ 作品を追加</button>
+            <div style=${{ position:"relative", display:"inline-block" }}>
+              <button class="btn btn-ghost btn-sm"
+                onClick=${() => setShowExportMenu(v => !v)}>
+                🖼 画像出力
+              </button>
+              ${showExportMenu && html`
+                <div style=${{
+                  position:"absolute", top:"100%", right:0, marginTop:"4px",
+                  background:"var(--surface)", border:"1.5px solid var(--border)",
+                  borderRadius:"10px", boxShadow:"0 4px 16px rgba(0,0,0,.12)",
+                  zIndex:100, minWidth:"160px", overflow:"hidden"
+                }}>
+                  <button style=${{
+                    display:"block", width:"100%", padding:"10px 16px",
+                    background:"transparent", border:"none", textAlign:"left",
+                    cursor:"pointer", fontSize:"13px", color:"var(--text)",
+                    fontFamily:"'Noto Sans JP',sans-serif", fontWeight:"500"
                   }}
-                  onMouseEnter=${e => e.target.style.background="var(--surface2)"}
-                  onMouseLeave=${e => e.target.style.background="transparent"}
-                >🏆 Tier表形式</button>
-              </div>
-            `}
+                    onClick=${() => { setShowExportMenu(false); exportImage(); }}
+                    onMouseEnter=${e => e.target.style.background="var(--surface2)"}
+                    onMouseLeave=${e => e.target.style.background="transparent"}
+                  >📋 カード形式</button>
+                  <div style=${{ height:"1px", background:"var(--border)", margin:"0 8px" }}></div>
+                  <button style=${{
+                    display:"block", width:"100%", padding:"10px 16px",
+                    background:"transparent", border:"none", textAlign:"left",
+                    cursor:"pointer", fontSize:"13px", color:"var(--text)",
+                    fontFamily:"'Noto Sans JP',sans-serif", fontWeight:"500"
+                  }}
+                    onClick=${() => {
+                      setShowExportMenu(false);
+                      if (visible.some(x => repRating(x) !== "")) setShowTierEditor(true);
+                      else showToast("評価済みの作品がありません", "err");
+                    }}
+                    onMouseEnter=${e => e.target.style.background="var(--surface2)"}
+                    onMouseLeave=${e => e.target.style.background="transparent"}
+                  >🏆 Tier表形式</button>
+                </div>
+              `}
+            </div>
           </div>
         </div>
 
-        <div class="save-bar">
-          <span class="save-bar-text">${syncFailed
-            ? "⚠️ サーバーの保存データを読み込めませんでした。変更はこの端末にだけ保存されます。ページを再読み込みすると同期を再開します。"
-            : "💾 評価・感想は自動保存され、Annictログインでどの端末からも同期されます。"}</span>
-          ${savedAt && html`<span class="save-indicator">最終保存 ${fmtTime(savedAt)}</span>`}
-        </div>
+        ${syncFailed && html`
+          <div class="save-bar">⚠️ サーバーの保存データを読み込めませんでした。変更はこの端末にだけ保存されます。ページを再読み込みすると同期を再開します。</div>
+        `}
 
         <div class="media-tabs">
           ${[["all","すべて"],["tv","アニメ"],["movie","映画"]].map(([v,l]) => html`
@@ -2048,46 +1928,24 @@ function App() {
         <div class="fchips">
           <span class="fchip-label">評価：</span>
           <button class=${`fchip${filterRating === "all" ? " all-active" : ""}`}
-            onClick=${() => setFilterRating("all")}>ALL</button>
+            onClick=${() => setFilterRating("all")}>すべて<${Count} n=${mediaFiltered.length} /></button>
           ${RATINGS.map(r => html`
             <button key=${r.id} class="fchip"
               style=${filterRating === r.id ? { borderColor: r.color, color: r.color, background: r.color + "20" } : {}}
               onClick=${() => setFilterRating(filterRating === r.id ? "all" : r.id)}>
-              ${r.label}
+              ${r.label}<${Count} n=${ratingCounts[r.id]} />
             </button>
           `)}
           <button class="fchip"
             style=${filterRating === "unrated" ? { borderColor:"#666", color:"#aaa", background:"#66666620" } : {}}
-            onClick=${() => setFilterRating(filterRating === "unrated" ? "all" : "unrated")}>未評価</button>
-          <div class="sep" style=${{ marginLeft:"4px" }}></div>
-          ${[["all","すべて"],["watched","👁 視聴済"],["unwatched","未視聴"]].map(([v, l]) => html`
-            <button key=${v} class=${`fchip${filterWatched === v ? " all-active" : ""}`}
-              onClick=${() => setFilterWatched(v)}>${l}</button>
-          `)}
+            onClick=${() => setFilterRating(filterRating === "unrated" ? "all" : "unrated")}>未評価<${Count} n=${ratingCounts.unrated} /></button>
         </div>
 
-        ${(stats.length > 0 || watchedCount > 0) && html`
-          <div class="stats">
-            ${ratedCount > 0 && html`
-              <div class="stat-pill" style=${{ borderColor:"rgba(245,200,66,.25)" }}>
-                <span style=${{ fontSize:"11px", color:"var(--gold)" }}>評価済 ${ratedCount} 件</span>
-              </div>`}
-            ${watchedCount > 0 && html`
-              <div class="stat-pill" style=${{ borderColor:"rgba(105,219,124,.25)" }}>
-                <span style=${{ fontSize:"11px", color:"#69db7c" }}>視聴済 ${watchedCount} 件</span>
-              </div>`}
-            ${stats.map(s => html`
-              <div key=${s.id} class="stat-pill" style=${{ borderColor: s.color + "44" }}>
-                <div class="stat-badge" style=${{ background: s.bg, color: s.text }}>${s.label}</div>
-                <span style=${{ fontSize:"12px", color: s.color }}>${s.count}</span>
-              </div>
-            `)}
+        ${!loading && searchQ.trim() && html`
+          <div class="list-header">
+            <span class="count-label">${visible.length} 件見つかりました</span>
           </div>
         `}
-
-        <div class="list-header">
-          <span class="count-label">${visible.length} 件表示中</span>
-        </div>
 
         <div class="card-grid">
           ${loading && html`
@@ -2098,28 +1956,24 @@ function App() {
           ${!loading && visible.length === 0 && html`
             <div class="empty">
               <div class="big">📭</div>
-              <p>表示できる作品がありません。<br/>上の「再読込」から読み込んでください。</p>
+              ${loadFailed
+                ? html`<p>作品を読み込めませんでした。<br/>上の ↻ からもう一度お試しください。</p>`
+                : hasFilter && allItems.length > 0
+                ? html`<p>条件に合う作品がありません。</p>`
+                : html`<p>このクールに見た作品はありません。<br/>Annictで「見てる」「見た」にすると、ここに表示されます。</p>`}
             </div>`}
           ${!loading && visible.map((item, i) => html`
             <${AnimeCard} key=${item.id} item=${item} index=${i} currentSeason=${season}
               onChange=${patch => updateItem(item.id, patch)} />
           `)}
         </div>
-
-        ${hasNextPage && !loading && html`
-          <div style=${{ textAlign:"center", marginTop:"20px" }}>
-            <button class="btn btn-ghost" onClick=${fetchMore}>
-              ⬇ もっと読み込む
-            </button>
-          </div>
-        `}
       `}
 
       ${showAddSearch && html`
-        <div class="overlay" onClick=${() => { setShowAddSearch(false); setAddResults([]); setAddQuery(""); }}>
+        <div class="overlay" onClick=${closeAddSearch}>
           <div class="modal" style=${{ maxWidth:"560px" }} onClick=${e => e.stopPropagation()}>
             <h3>＋ 作品を手動追加</h3>
-            <p>年クールアニメや季節外の作品をタイトルで検索して追加できます。</p>
+            <p>2クール以上続く作品など、このクールの一覧に出ない作品を検索して追加できます。</p>
             <div class="row" style=${{ marginBottom:"12px" }}>
               <input class="inp" placeholder="タイトルを入力…"
                 value=${addQuery}
@@ -2162,7 +2016,34 @@ function App() {
               })}
             </div>
             <div class="modal-btns">
-              <button class="btn btn-ghost btn-sm" onClick=${() => { setShowAddSearch(false); setAddResults([]); setAddQuery(""); }}>閉じる</button>
+              <button class="btn btn-ghost btn-sm" style=${{ color:"var(--err)", borderColor:"rgba(192,57,43,.3)", marginRight:"auto" }}
+                onClick=${() => {
+                  if (!confirm("手動追加した作品をリセットしますか？\n（評価・感想はそのまま保持されます）")) return;
+                  // _manualアイテムをlocalStorageから削除（rating/commentは保持）
+                  const saved = loadSaved();
+                  const cleaned = {};
+                  for (const id in saved) {
+                    if (saved[id]._manual) {
+                      // 評価・感想があれば通常アイテムとして残す
+                      const { comments: cms, ratings: rts, slotSeasons: sls } = normalizeSlots(saved[id]);
+                      if (hasAnyRating(rts) || hasAnyComment(cms)) {
+                        cleaned[id] = { ratings: rts, comments: cms, slotSeasons: sls, tierOrder: saved[id].tierOrder, updatedAt: Date.now() };
+                      }
+                    } else {
+                      cleaned[id] = saved[id];
+                    }
+                  }
+                  localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
+                  // 一覧が空だと自動保存が動かず次回に復活するため、ここでサーバーにも保存する
+                  clearTimeout(saveTimer.current);
+                  if (tokenRef.current) serverSave(tokenRef.current, cleaned).then(ok => {
+                    if (!ok) showToast("サーバーへの保存に失敗しました（この端末には保存済み）", "err");
+                  });
+                  closeAddSearch();
+                  fetchSeason(token, season); // Annictで見た作品は残るように読み込み直す
+                  showToast("手動追加した作品をリセットしました", "ok");
+                }}>追加した作品をリセット</button>
+              <button class="btn btn-ghost btn-sm" onClick=${closeAddSearch}>閉じる</button>
             </div>
           </div>
         </div>

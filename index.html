@@ -1029,11 +1029,11 @@ function seriesLabel(title, hashtag, cour, diffs) {
   // 1. タイトルと放送時期を1行ずつ  2. タイトルに続けて放送時期（2行に折り返す）
   const own = two(fitTierText(title, 1, 10), fitTierText(cour, 1, 8));
   if (!own.truncated) return own;
-  const flow = fitTierText(`${title}／${cour}`, TIER_LABEL_LINES, 9);
+  const flow = fitTierText(`${title}/${cour}`, TIER_LABEL_LINES, 9);
   if (!flow.truncated) return flow;
   // 3. ハッシュタグ（未登録ならシリーズ名の先頭）と、タイトルの違う部分＋放送時期
   const head = fitTierText(hashtag || title, 1, 8);
-  const tails = [...diffs.filter(Boolean).map(d => `${d}・${cour}`), cour].map(s => fitTierText(s, 1, 8));
+  const tails = [...diffs.filter(Boolean).map(d => `${d}/${cour}`), cour].map(s => fitTierText(s, 1, 8));
   const label = two(head, tails.find(x => !x.truncated) ?? tails[tails.length - 1]);
   // 同じ時期の作品と表示が重なった時に使う、違う部分だけのラベル
   return { ...label, alt: diffs[0] ? two(head, fitTierText(diffs[0], 1, 8)) : null };

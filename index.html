@@ -919,6 +919,7 @@ function fitLabelLines(ctx, text, maxW, maxLines) {
 // 帯に収まらない長いタイトル（全角約15文字以上）はハッシュタグを使い、未登録なら末尾を省略する
 const TIER_THUMB_W = 94;
 const TIER_LABEL_LINES = 2;
+const TIER_IMAGE_SCALE = 2; // 出力画像の解像度の倍率
 const tierLabelFont = px => `bold ${px}px 'Helvetica Neue', Arial, sans-serif`;
 const labelMeasureCtx = document.createElement("canvas").getContext("2d");
 // 文字列を帯に収める。minPxまで文字を小さくしても収まらなければ末尾を省略する
@@ -996,6 +997,47 @@ function tierLabels(works, hashtags) {
   return out;
 }
 
+// ── 画像の保存 ──
+// タッチ操作が中心の端末（スマホ・タブレット）か
+const isTouchDevice = () => window.matchMedia("(pointer: coarse)").matches;
+
+// canvasをプレビュー用のdataUrlと保存用のFileにする
+// （共有画面はボタンを押した直後しか開けないため、Fileは先に作っておく）
+async function canvasToImage(canvas, name) {
+  const blob = await new Promise(res => canvas.toBlob(res, "image/png"));
+  if (!blob) throw new Error("画像を作成できませんでした");
+  return { name, dataUrl: canvas.toDataURL("image/png"), file: new File([blob], name, { type: "image/png" }) };
+}
+
+// 画像を保存する。結果は "shared"（共有画面で完了）/ "downloaded" / "canceled"
+async function saveImages(images) {
+  const files = images.map(x => x.file);
+  // スマホ: 標準の共有画面を開く（写真アプリへの保存やSNSへの投稿ができる）
+  if (isTouchDevice() && navigator.canShare?.({ files })) {
+    try {
+      await navigator.share({ files });
+      return "shared";
+    } catch (e) {
+      // AbortError: 利用者が閉じた / InvalidStateError: すでに共有画面が開いている
+      if (e.name === "AbortError" || e.name === "InvalidStateError") return "canceled";
+      // それ以外で共有できなければ通常のダウンロードに切り替える
+    }
+  }
+  // 画像全体をリンクに埋め込むと大きい画像で失敗しやすいため、Blob URLを使う
+  for (let i = 0; i < files.length; i++) {
+    if (i > 0) await new Promise(res => setTimeout(res, 400));
+    const url = URL.createObjectURL(files[i]);
+    const a = document.createElement("a");
+    a.download = files[i].name;
+    a.href = url;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000); // 保存が始まる前に無効にしない
+  }
+  return "downloaded";
+}
+
 // ── サーバー同期（Vercel + Upstash Redis）──────────────────────────────────
 // トークンをキーにユーザーごとのデータを保存/読み込みする
 // 読み込みに失敗した場合はnull（データが無いだけの場合は{}）
@@ -1070,7 +1112,7 @@ function App() {
   const [endCursor,   setEndCursor]   = useState(null);
 
   const [showExportMenu, setShowExportMenu] = useState(false);
-  const [previewImages,  setPreviewImages]  = useState(null); // [{name, dataUrl}] | null
+  const [previewImages,  setPreviewImages]  = useState(null); // [{name, dataUrl, file}] | null
   const [showTierEditor, setShowTierEditor] = useState(false);
   const [tierHashtags,   setTierHashtags]   = useState({}); // 並べ替え画面のラベル用 id -> ハッシュタグ
   const tierOverlayDown = useRef(false); // 背景で押し始めたクリックか（ドラッグの終点が背景でも閉じないため）
@@ -1628,11 +1670,12 @@ function App() {
     }
 
     // プレビューを表示（ダウンロードはユーザーが判断）
-    const images = canvases.map(({ canvas, page }) => {
-      const suffix = canvases.length > 1 ? `_${page}` : "";
-      return { name: `animelog_${season}${suffix}_${todayYYMMDD()}.png`, dataUrl: canvas.toDataURL("image/png") };
-    });
-    setPreviewImages(images);
+    try {
+      setPreviewImages(await Promise.all(canvases.map(({ canvas, page }) => {
+        const suffix = canvases.length > 1 ? `_${page}` : "";
+        return canvasToImage(canvas, `animelog_${season}${suffix}_${todayYYMMDD()}.png`);
+      })));
+    } catch (e) { showToast(e.message, "err"); return; }
     showToast("プレビューを生成しました", "ok");
   };
 
@@ -1693,8 +1736,13 @@ function App() {
 
     const totalH = canvasHeight(cols);
     const canvas = document.createElement("canvas");
-    canvas.width = CANVAS_W; canvas.height = totalH;
+    // 拡大しても鮮明に見えるよう、レイアウトは変えずに高解像度で描画する
+    // iOS Safariはcanvasの総画素数が約1677万を超えると真っ白になるため、超える場合は倍率を下げる
+    const scale = Math.min(TIER_IMAGE_SCALE, Math.sqrt(16000000 / (CANVAS_W * totalH)));
+    canvas.width = Math.floor(CANVAS_W * scale); canvas.height = Math.floor(totalH * scale);
     const ctx = canvas.getContext("2d");
+    ctx.scale(canvas.width / CANVAS_W, canvas.height / totalH);
+    ctx.imageSmoothingQuality = "high"; // 元画像を縮小する時のギザつきを抑える
 
     // ── Step3: 描画 ──
     ctx.fillStyle = "#f4f5f7";
@@ -1776,7 +1824,9 @@ function App() {
     }
 
     // プレビューを表示（ダウンロードはユーザーが判断）
-    setPreviewImages([{ name: `animelog_tier_${todayYYMMDD()}.png`, dataUrl: canvas.toDataURL("image/png") }]);
+    try {
+      setPreviewImages([await canvasToImage(canvas, `animelog_tier_${todayYYMMDD()}.png`)]);
+    } catch (e) { showToast(e.message, "err"); return; }
     showToast(hashtags ? "プレビューを生成しました" : "ハッシュタグを取得できなかったため、長いタイトルは省略して表示しました", hashtags ? "ok" : "info");
   };
 
@@ -2151,20 +2201,17 @@ function App() {
                   style=${{ width:"100%", borderRadius:"8px", border:"1px solid var(--border)" }} />
               `)}
             </div>
+            ${isTouchDevice() && html`<p style=${{ margin:0 }}>画像を長押しして保存することもできます。</p>`}
             <div class="modal-btns">
               <button class="btn btn-ghost btn-sm" onClick=${() => setPreviewImages(null)}>閉じる</button>
               <button class="btn btn-gold btn-sm" onClick=${async () => {
-                for (const img of previewImages) {
-                  const a = document.createElement("a");
-                  a.download = img.name;
-                  a.href = img.dataUrl;
-                  a.click();
-                  if (previewImages.length > 1) await new Promise(r => setTimeout(r, 400));
-                }
+                const count = previewImages.length;
+                const result = await saveImages(previewImages);
+                if (result === "canceled") return; // プレビューを開いたままにして、やり直せるようにする
                 setPreviewImages(null);
                 setShowTierEditor(false);
-                showToast(previewImages.length > 1 ? `${previewImages.length}枚を保存しました` : "画像を保存しました", "ok");
-              }}>⬇ ダウンロード</button>
+                if (result === "downloaded") showToast(count > 1 ? `${count}枚のダウンロードを開始しました` : "ダウンロードを開始しました", "ok");
+              }}>${isTouchDevice() ? "⬇ 保存・共有" : "⬇ ダウンロード"}</button>
             </div>
           </div>
         </div>

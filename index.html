@@ -200,6 +200,11 @@ const html = htm.bind(React.createElement);
 const GQL        = "https://api.annict.com/graphql";
 const STORAGE_KEY = "animelog_v1";
 const TOKEN_KEY   = "animelog_token";
+// アクセストークンの入力欄は普段は隠し、Vercelのプレビュー版か、URLに ?debug を付けて開いた時だけ表示する
+const PUBLIC_HOST = "anime-log-m1nr.vercel.app";
+const isPreviewHost = host => host.endsWith("-m1nr.vercel.app") && host !== PUBLIC_HOST;
+const SHOW_TOKEN_LOGIN = isPreviewHost(window.location.hostname)
+  || new URLSearchParams(window.location.search).has("debug");
 
 const RATINGS = [
   { id:"S+", label:"S+", color:"#f5c842", bg:"linear-gradient(135deg,#f5c842,#e8a020)", text:"#111" },
@@ -2068,19 +2073,16 @@ function App() {
             Annictでログイン
           </a>
           ${tokenState === "err" && html`<div class="err-text">✗ ログインエラー</div>`}
-          <details style=${{ marginTop:"14px" }}>
-            <summary style=${{ fontSize:"12px", color:"var(--muted)", cursor:"pointer" }}>
-              アクセストークンを手動で入力する
-            </summary>
-            <div class="row" style=${{ marginTop:"10px" }}>
-              <input class="inp" type="password"
+          ${SHOW_TOKEN_LOGIN && html`
+            <div class="row" style=${{ marginTop:"14px" }}>
+              <input class="inp" type="password" aria-label="アクセストークン"
                 placeholder="annict.com/settings/apps から発行したトークンを入力"
                 value=${tokenInput}
                 onInput=${e => setTokenInput(e.target.value)}
                 onKeyDown=${e => e.key === "Enter" && applyToken()} />
               <button class="btn btn-gold" onClick=${applyToken}>接続</button>
             </div>
-          </details>
+          `}
         </div>
       `}
       ${token && html`

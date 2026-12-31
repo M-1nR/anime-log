@@ -200,6 +200,9 @@ input,textarea,select,button{font-family:'Noto Sans JP',sans-serif;}
 .guide-bar i{position:absolute;left:0;top:0;bottom:0;border-radius:4px;}
 .guide-bar b{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:var(--text);}
 @media (max-width:600px){.guide-row{grid-template-columns:32px 1fr 76px 76px;gap:6px;font-size:12px;}}
+.backup-row{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;padding:11px 12px;margin-bottom:6px;border:1.5px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);font-size:13px;font-weight:700;cursor:pointer;text-align:left;}
+.backup-row:hover{border-color:var(--accent);}
+.backup-row small{color:var(--text-sub);font-weight:500;white-space:nowrap;}
 .modal-btns{display:flex;gap:8px;margin-top:12px;justify-content:flex-end;}
 
 /* スクロールバー */
@@ -901,6 +904,58 @@ function RatingGuide({ counts, scope, targets, onSave, onClose }) {
   `;
 }
 
+// バックアップの表示名（毎日の分は「その日の最初の変更前」、戻す直前の分は時刻付き）
+function backupLabel({ name, at }) {
+  const d = new Date(at);
+  if (name.startsWith("restore-")) return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")} に戻す直前`;
+  const [, m, day] = name.split("-").map(Number);
+  return `${m}/${day} の変更前`;
+}
+
+// バックアップを選んで戻す画面。onRestore(backup): 戻せたらtrue
+function BackupDialog({ token, currentRated, onRestore, onClose }) {
+  const [list, setList] = useState(undefined); // undefined: 読み込み中、null: 失敗
+  const [picked, setPicked] = useState(null);  // 確認中のバックアップ
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    backupRequest(token, { action: "list" }).then(j => { if (active) setList(j?.backups ?? null); });
+    return () => { active = false; };
+  }, []);
+  const restore = async () => {
+    setBusy(true);
+    if (await onRestore(picked)) onClose(); else setBusy(false);
+  };
+  return html`
+    <div class="overlay" onClick=${() => { if (!busy) onClose(); }}>
+      <div class="modal" style=${{ maxHeight:"90vh", overflowY:"auto" }} onClick=${e => e.stopPropagation()}>
+        <h3>バックアップから戻す</h3>
+        ${picked ? html`
+          <p>今の評価済み ${currentRated} 件を、「${backupLabel(picked)}」の ${picked.rated} 件に戻します。感想、Tier表の順番、割合の目安もその時の内容に戻ります。</p>
+          <p>その後に付けた評価や感想は消えますが、今の状態も14日間残るので、この画面からやり直せます。</p>
+          <div class="modal-btns">
+            <button class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => setPicked(null)}>やめる</button>
+            <button class="btn btn-gold btn-sm" disabled=${busy} onClick=${restore}>${busy ? "戻しています…" : "この内容に戻す"}</button>
+          </div>
+        ` : html`
+          <p>使った日ごとに、その日の最初の変更前の状態を14日間残しています。</p>
+          ${list === undefined ? html`<p role="status">読み込み中…</p>`
+            : list === null ? html`<p role="status">バックアップを読み込めませんでした。時間をおいて開き直してください。</p>`
+            : list.length === 0 ? html`<p role="status">まだバックアップはありません。</p>`
+            : list.map(b => html`
+              <button key=${b.name} class="backup-row" onClick=${() => setPicked(b)}>
+                <span>${backupLabel(b)}</span><small>評価済み ${b.rated} 件</small>
+              </button>
+            `)}
+          <div class="modal-btns">
+            <button class="btn btn-ghost btn-sm" onClick=${onClose}>閉じる</button>
+          </div>
+        `}
+      </div>
+    </div>
+  `;
+}
+
 function AnimeCard({ item, index, onChange, currentSeason }) {
   if (!item || !item.id) return null; // 不正なitemは描画しない
   const comments = (item.comments && item.comments.length > 0) ? item.comments : [""];
@@ -1455,6 +1510,25 @@ async function serverSave(token, data) {
   }
 }
 
+// バックアップの一覧の取得と、選んだものへの復元。失敗したらnull
+async function backupRequest(token, body) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 30000);
+  try {
+    const r = await fetch("/api/backup", {
+      signal: ctrl.signal,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, ...body }),
+    });
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // 端末の保存データがサーバーに入っていることを確かめ、足りなければ保存する。すべて入っていればtrue
 // 読み込んで合わせてから保存するのは、他の端末で付けた新しい評価を古い内容で上書きしないため
 async function ensureServerHas(token, local) {
@@ -1505,6 +1579,7 @@ function App() {
   const [previewImages,  setPreviewImages]  = useState(null); // [{name, dataUrl, file}] | null
   const [showTierEditor, setShowTierEditor] = useState(false);
   const [showRatingGuide, setShowRatingGuide] = useState(false);
+  const [showBackups, setShowBackups] = useState(false);
   const [ratingTargets, setRatingTargets] = useState(RATING_TARGETS);
   const [tierPicks, setTierPicks] = useState([]); // Tier表に載せる段（空ならすべて）
   const [tierHashtags,   setTierHashtags]   = useState({}); // 並べ替え画面のラベル用 id -> ハッシュタグ
@@ -1535,7 +1610,7 @@ function App() {
     tokenRef.current = ""; savedKey = null;
     setToken(""); setUser(null); setTokenState("idle");
     setTokenInput(""); setItems({}); setRatingTargets(RATING_TARGETS); setSyncFailed(false);
-    setShowTierEditor(false); setShowRatingGuide(false); setShowAddSearch(false); setShowExportMenu(false); setPreviewImages(null);
+    setShowTierEditor(false); setShowRatingGuide(false); setShowBackups(false); setShowAddSearch(false); setShowExportMenu(false); setPreviewImages(null);
   };
 
   // 別のタブでログアウトしていたら、このタブも終える（trueを返した時は保存してはいけない）
@@ -1587,6 +1662,27 @@ function App() {
       saveTimer.current = null;
       if (!endedElsewhere()) saveToServer(loadSaved());
     }, 2000);
+  };
+
+  // バックアップの内容に戻す。戻せたらtrue
+  const restoreBackup = async (backup) => {
+    const tok = tokenRef.current;
+    const stale = () => tokenRef.current !== tok || endedElsewhere();
+    if (!tok || stale()) return false;
+    // 先にこの端末の内容を保存する（「戻す直前の状態」に含め、後から古い内容が保存されるのも防ぐ）
+    clearTimeout(saveTimer.current); saveTimer.current = null;
+    await saving.current;
+    if (stale()) return false;
+    const saved = await serverSave(tok, loadSaved());
+    const j = saved && await backupRequest(tok, { action: "restore", name: backup.name });
+    if (stale()) return false;
+    if (!j?.data) { showToast("バックアップから戻せませんでした。ページを再読み込みして確認してください", "err", 6000); return false; }
+    const next = mergeByTime(loadSaved(), j.data);
+    writeSaved(next);
+    setRatingTargets(ratingTargetsOf(next));
+    fetchSeason(tok, season);
+    showToast(`評価済み ${j.rated} 件の状態に戻しました`, "ok", 5000);
+    return true;
   };
 
   // 評価の割合の目安を保存（nullなら初期値に戻す）
@@ -2328,6 +2424,7 @@ function App() {
               ${user.avatarUrl && html`<img src=${user.avatarUrl} alt="avatar" />`}
               <span>${user.name}</span>
             </div>
+            ${!syncFailed && html`<button class="btn btn-ghost btn-sm" onClick=${() => setShowBackups(true)}>バックアップ</button>`}
             <button class="btn btn-ghost btn-sm" onClick=${clearToken}>ログアウト</button>
           </div>
         `}
@@ -2608,6 +2705,11 @@ function App() {
             </div>
           </div>
         </div>
+      `}
+
+      ${showBackups && html`
+        <${BackupDialog} token=${token} onRestore=${restoreBackup} onClose=${() => setShowBackups(false)}
+          currentRated=${Object.values(loadSaved()).filter(x => hasAnyRating(x?.ratings ?? [x?.rating])).length} />
       `}
 
       ${showRatingGuide && html`

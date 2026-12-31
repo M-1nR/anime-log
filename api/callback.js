@@ -35,7 +35,9 @@ export default async function handler(req, res) {
 
     // フラグメント(#)はサーバーやアクセスログに送信されないため、
     // クエリパラメータよりトークンの露出が少ない
-    return res.redirect(302, `/#annict_token=${encodeURIComponent(token)}`);
+    // stateはAnnictから戻ってきた合言葉。このブラウザで始めたログインかどうかは、受け取った画面側で確かめる
+    const state = typeof req.query.state === "string" ? req.query.state : "";
+    return res.redirect(302, `/#annict_token=${encodeURIComponent(token)}&state=${encodeURIComponent(state)}`);
   } catch {
     return res.redirect(302, "/#login_error=exception");
   }

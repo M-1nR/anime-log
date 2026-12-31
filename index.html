@@ -465,14 +465,30 @@ function homeSeasonKey(item) {
 function shownSlotSeasons(item) {
   return normalizeSlots(item).slotSeasons.map((s, i) => s || (i === 0 ? homeSeasonKey(item) : null));
 }
+// スロットの番号を放送時期の順に並べて返す（保存データは追加した順のまま変えない）
+// 年全体の感想はその年の最後に置く。クールが分からないスロットは、1つ前に追加したスロットの隣に置く
+function slotOrder(item) {
+  const names = ["winter", "spring", "summer", "autumn"];
+  let rank = -Infinity;
+  return shownSlotSeasons(item)
+    .map((s, i) => {
+      if (s) {
+        const [y, name] = s.split("-");
+        rank = Number(y) * 5 + (isYearKey(s) ? 4 : names.indexOf(name));
+      }
+      return { i, rank };
+    })
+    .sort((a, b) => (a.rank === b.rank ? a.i - b.i : a.rank - b.rank))
+    .map(x => x.i);
+}
 // 開いているクール/年で最初に表示するスロットの番号
-// 開いているクール/年そのもの → その年に含まれるもの → どれも無ければ最後（それぞれ複数あれば新しい方）
+// 開いているクール/年そのもの → その年に含まれるもの → どれも無ければ最後（それぞれ複数あれば放送時期が新しい方）
 function slotIndexFor(item, season) {
   const seasons = shownSlotSeasons(item);
   const exact = seasons.lastIndexOf(season);
   if (exact !== -1) return exact;
-  for (let i = seasons.length - 1; i >= 0; i--) if (seasonMatches(seasons[i], season)) return i;
-  return seasons.length - 1;
+  const order = slotOrder(item);
+  return order.filter(i => seasonMatches(seasons[i], season)).pop() ?? order[order.length - 1];
 }
 // 開いているクール/年での評価（カードを開いた時に表示される評価と同じもの）
 function ratingFor(item, season) {
@@ -503,7 +519,8 @@ function tierEntries(item, season) {
     byKey[slotKey(seasons[i], i)] = i;
   }
   const lastKey = lastSlotKey(seasons);
-  return Object.entries(byKey).filter(([, i]) => ratings[i] !== "").sort((a, b) => a[1] - b[1]).map(([key, i]) => {
+  const slots = slotOrder(item);
+  return Object.entries(byKey).filter(([, i]) => ratings[i] !== "").sort((a, b) => slots.indexOf(a[1]) - slots.indexOf(b[1])).map(([key, i]) => {
     // 放送時期: 評価したクール。年の評価と先頭のスロットは作品自身の放送クール、それ以外で分からなければ番号
     const useHome = i === 0 || isYearKey(key);
     const cour = key[0] !== "#" && !isYearKey(key) ? key : useHome ? homeSeasonKey(item) : null;
@@ -545,7 +562,7 @@ function addSlot(item, season) {
   const cours = { ...tierCours(item) };
   let rating = "";
   if (isYearKey(season)) {
-    const rated = ratings.map((_, i) => i).filter(i => ratings[i] !== "");
+    const rated = slotOrder(item).filter(i => ratings[i] !== "");
     const src = rated.filter(i => seasonMatches(seasons[i], season)).pop() ?? rated.pop();
     if (src !== undefined) {
       rating = ratings[src];
@@ -754,7 +771,8 @@ function AnimeCard({ item, index, onChange, currentSeason }) {
   const slotSeasons = (item.slotSeasons && item.slotSeasons.length === comments.length)
     ? item.slotSeasons : comments.map(() => null);
   const shownSeasons = shownSlotSeasons(item);
-  // 選択中の感想/評価スロット。今開いているクールに紐付くスロットがあればそれを、無ければ最新（末尾）のスロットを開く
+  const order = slotOrder(item); // タブは放送時期の順に並べる
+  // 選択中の感想/評価スロット。今開いているクールに紐付くスロットがあればそれを、無ければ最新のスロットを開く
   const [ci, setCi] = useState(() => slotIndexFor(item, currentSeason));
   const idx = Math.min(ci, comments.length - 1);
   const curRating = ratings[idx] ?? "";
@@ -809,7 +827,7 @@ function AnimeCard({ item, index, onChange, currentSeason }) {
         </div>
         <div class="ctabs">
           <span class="ctab-label">感想</span>
-          ${comments.map((_, i) => html`
+          ${order.map(i => html`
             <button key=${i} class=${`ctab${i === idx ? " active" : ""}`}
               title=${shownSeasons[i] ? (SEASON_FULL_LABEL[shownSeasons[i]] ?? shownSeasons[i]) : `感想 ${i + 1}`}
               onClick=${() => setCi(i)}>${shownSeasons[i] ? shortSeasonLabel(shownSeasons[i]) : (i + 1)}</button>
@@ -831,7 +849,10 @@ function AnimeCard({ item, index, onChange, currentSeason }) {
                 const nextRatings  = ratings.filter((_, i) => i !== idx);
                 const nextSlotSeasons = slotSeasons.filter((_, i) => i !== idx);
                 onChange({ comments: nextComments, ratings: nextRatings, slotSeasons: nextSlotSeasons });
-                setCi(Math.max(0, idx - 1));
+                // 1つ左のタブ（左端を消した時は右隣）を開く
+                const at = order.indexOf(idx);
+                const near = order[at > 0 ? at - 1 : 1];
+                setCi(near > idx ? near - 1 : near);
               }}>✕</button>
           `}
         </div>
@@ -1831,7 +1852,7 @@ function App() {
         ctx.stroke();
 
         // 感想メモ
-        const filledComments = (item.comments ?? []).filter(c => c && c.trim());
+        const filledComments = slotOrder(item).map(i => item.comments?.[i]).filter(c => c && c.trim());
         const joinedComment = filledComments.length > 1
           ? filledComments.map((c, i) => `${"①②③④⑤⑥⑦⑧⑨⑩"[i] ?? `(${i + 1})`}${c.trim()}`).join(" ")
           : (filledComments[0] ?? "").trim();

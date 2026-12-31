@@ -177,10 +177,15 @@ input,textarea,select,button{font-family:'Noto Sans JP',sans-serif;}
 .tier-label div{white-space:nowrap;overflow:hidden;}
 .tier-scroll{overflow-y:auto;overscroll-behavior:contain;flex:1;min-height:0;}
 @media (max-width:600px){.tier-overlay{padding:10px;}.tier-overlay .modal{padding:16px 12px;}.tier-row-label{width:32px;}}
-.tier-rep{position:absolute;top:0;right:0;width:32px;height:32px;padding:0;border:none;background:none;cursor:pointer;display:flex;align-items:center;justify-content:center;}
-.tier-rep span{width:22px;height:22px;border-radius:50%;background:rgba(0,0,0,.6);color:#fff;font-size:13px;line-height:22px;}
+.tier-rep,.tier-hide{position:absolute;top:0;width:32px;height:32px;padding:0;border:none;background:none;cursor:pointer;display:flex;align-items:center;justify-content:center;}
+.tier-rep{right:0;}
+.tier-hide{left:0;}
+.tier-rep span,.tier-hide span{width:22px;height:22px;border-radius:50%;background:rgba(0,0,0,.6);color:#fff;font-size:13px;line-height:22px;}
 .tier-rep.on span{background:#f5c842;color:#111;}
-.tier-rep:focus-visible{outline:2px solid var(--accent);outline-offset:-3px;}
+.tier-rep:focus-visible,.tier-hide:focus-visible{outline:2px solid var(--accent);outline-offset:-3px;}
+.tier-hidden{margin-top:14px;padding-top:12px;border-top:1px solid var(--border);}
+.tier-hidden p{margin:0 0 8px;}
+.tier-hidden .fchip{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .tier-item-ghost{opacity:.35;}
 .tier-item-drag{box-shadow:0 6px 18px rgba(0,0,0,.4);opacity:.95!important;}
 .modal-btns{display:flex;gap:8px;margin-top:12px;justify-content:flex-end;}
@@ -632,7 +637,7 @@ function mergeSaved(items, saved, currentSeason) {
     } else {
       // 通常アイテム: 作品情報はAPIの内容を使い、評価・感想・順番のみ復元
       // updatedAtも引き継ぐ（失うと同期時に端末間の新旧を判定できず、古い評価で上書きされる）
-      next[id] = { ...items[id], ...(s ? { ...normalizeSlots(s), tierOrder: s.tierOrder, updatedAt: s.updatedAt } : {}) };
+      next[id] = { ...items[id], ...(s ? { ...normalizeSlots(s), tierOrder: s.tierOrder, tierHidden: s.tierHidden, updatedAt: s.updatedAt } : {}) };
     }
   }
   // APIにない手動追加アイテムをsavedから復元（idを保証）
@@ -651,14 +656,14 @@ function mergeSaved(items, saved, currentSeason) {
 function extractSaveable(items) {
   const out = {};
   for (const id in items) {
-    const { ratings, comments, slotSeasons, _manual, title, season, image, site, twitter, media, addedSeasons, tierOrder, updatedAt } = items[id];
+    const { ratings, comments, slotSeasons, _manual, title, season, image, site, twitter, media, addedSeasons, tierOrder, tierHidden, updatedAt } = items[id];
     if (_manual) {
       // 手動追加アイテムは作品情報ごと保存（idも含める）
       out[id] = { id, ratings: ratings ?? [""], comments: comments ?? [""], slotSeasons: slotSeasons ?? [null],
-                  _manual: true, addedSeasons, tierOrder, updatedAt,
+                  _manual: true, addedSeasons, tierOrder, tierHidden, updatedAt,
                   title, season, image, site, twitter, media };
     } else if (hasAnyRating(ratings) || hasAnyComment(comments)) {
-      out[id] = { ratings, comments, slotSeasons, tierOrder, updatedAt };
+      out[id] = { ratings, comments, slotSeasons, tierOrder, tierHidden, updatedAt };
     }
     // 評価も感想もない通常アイテムは保存しない（削除を効かせる）
   }
@@ -667,7 +672,7 @@ function extractSaveable(items) {
 
 // ── TierEditRow: Tier表の1段（段内でのみ並べ替え可能） ───────────────────
 
-function TierEditRow({ tier, list, labels, series, onMove, onToggleRep }) {
+function TierEditRow({ tier, list, labels, series, onMove, onToggleRep, onHide }) {
   const listRef = useRef(null);
   const moveRef = useRef(onMove);
   moveRef.current = onMove; // Sortableのコールバックから常に最新の処理を呼ぶ
@@ -677,7 +682,7 @@ function TierEditRow({ tier, list, labels, series, onMove, onToggleRep }) {
     const sortable = window.Sortable.create(listRef.current, {
       group: `tier-${tier.id}`, // 段ごとに別グループ = 段をまたぐ移動は不可
       draggable: ".tier-item",
-      filter: ".tier-rep", preventOnFilter: false, // ★を押した時は並べ替えを始めない
+      filter: ".tier-rep, .tier-hide", preventOnFilter: false, // ★や×を押した時は並べ替えを始めない
       animation: 150,
       // タッチは長押しで開始（すぐ動かした場合は通常のスクロールになる）
       delay: 200, delayOnTouchOnly: true, touchStartThreshold: 5,
@@ -715,6 +720,9 @@ function TierEditRow({ tier, list, labels, series, onMove, onToggleRep }) {
             onKeyDown=${e => onKeyDown(e, i)}
             onContextMenu=${e => e.preventDefault()}>
             ${x.image && html`<img key=${x.image} src=${x.image} alt="" onError=${e => { e.target.style.display = "none"; }} />`}
+            <button class="tier-hide" aria-label=${`${x.title}をTier表から外す`} title="Tier表から外す"
+              onKeyDown=${e => e.stopPropagation()}
+              onClick=${() => onHide(x)}><span>×</span></button>
             ${series[x.uid] && html`
               <button class=${`tier-rep${x.isRep ? " on" : ""}`} aria-pressed=${x.isRep}
                 aria-label=${x.isRep ? `${x.title}を代表から外す` : `${x.title}をシリーズの代表にする`}
@@ -1581,6 +1589,12 @@ function App() {
     showToast(entry.isRep ? "代表を外しました" : `代表にしました（他の${group.length - 1}件は非表示）`, "ok");
   };
 
+  // Tier表から作品を外す・戻す（作品ごとの設定で、どのクール・年の表にも効く。評価や感想は変えない）
+  const setTierHidden = (entry, hidden) => {
+    updateItem(entry.id, { tierHidden: hidden || undefined });
+    showToast(hidden ? "Tier表から外しました" : "Tier表に戻しました", "ok");
+  };
+
   const closeAddSearch = () => { setShowAddSearch(false); setAddResults([]); setAddQuery(""); };
 
   // 手動追加: タイトル検索
@@ -1619,6 +1633,7 @@ function App() {
       ratings, comments, slotSeasons,
       _manual: true,
       addedSeasons, // 追加時に開いていたクールタブの積み上げ。これらのクールタブでのみ表示
+      tierHidden: prevSaved?.tierHidden,
       updatedAt: Date.now(),
     };
     // localStorageに即時書き込み（auto-saveのタイミングに依存しない）
@@ -1856,7 +1871,7 @@ function App() {
     const hashtags = await fetchHashtags(token, [...new Set(tierAll.map(x => x.id))]).catch(() => null);
     const { labels, shown } = tierPlan(tierAll, hashtags);
     const rated = shown.filter(x => inTierPicks(x.rating));
-    if (rated.length === 0) { showToast("評価済みの作品がありません", "err"); return; }
+    if (rated.length === 0) { showToast("Tier表に載せる作品がありません", "err"); return; }
     showToast(`Tier表を生成中… (${rated.length}件)`, "info", 60000);
 
     // 全作品共通の枠サイズ（Annictの画像に多い縦長ポスター比率）
@@ -2026,7 +2041,9 @@ function App() {
   const visible = matched.filter(x => matchesRating(ratingFor(x, season)));
   // Tier表に載せる評価（年を開いている時は、1つの作品がクールごとに分かれる）
   // ラベルは評価で絞り込む前の全体から決める（同じシリーズの片方だけを表示しても放送時期が消えないように）
-  const tierAll = matched.flatMap(x => tierEntries(x, season));
+  const tierAll = matched.filter(x => !x.tierHidden).flatMap(x => tierEntries(x, season));
+  // Tier表から外した作品（評価済みのものだけ。並べ替え画面の下に並べて、戻せるようにする）
+  const tierHiddenItems = matched.filter(x => x.tierHidden && tierEntries(x, season).length > 0);
 
   // 並べ替え画面のラベルに使うハッシュタグを取得（失敗時はタイトルの省略表示のまま）
   const tierIds = showTierEditor ? [...new Set(tierAll.map(x => x.id))].sort().join(",") : "";
@@ -2125,7 +2142,8 @@ function App() {
                   }}
                     onClick=${() => {
                       setShowExportMenu(false);
-                      if (tierAll.some(x => matchesRating(x.rating))) {
+                      // 全作品を外していても、戻せるように画面は開く
+                      if (tierAll.some(x => matchesRating(x.rating)) || (filterRating !== "unrated" && tierHiddenItems.length > 0)) {
                         // 評価で絞り込んでいる時は、その段だけを選んだ状態で開く
                         setTierPicks(filterRating === "all" ? [] : [filterRating]);
                         setShowTierEditor(true);
@@ -2268,7 +2286,7 @@ function App() {
                       // 評価・感想があれば通常アイテムとして残す
                       const { comments: cms, ratings: rts, slotSeasons: sls } = normalizeSlots(saved[id]);
                       if (hasAnyRating(rts) || hasAnyComment(cms)) {
-                        cleaned[id] = { ratings: rts, comments: cms, slotSeasons: sls, tierOrder: saved[id].tierOrder, updatedAt: Date.now() };
+                        cleaned[id] = { ratings: rts, comments: cms, slotSeasons: sls, tierOrder: saved[id].tierOrder, tierHidden: saved[id].tierHidden, updatedAt: Date.now() };
                       }
                     } else {
                       cleaned[id] = saved[id];
@@ -2296,13 +2314,12 @@ function App() {
           onClick=${e => { if (e.target === e.currentTarget && tierOverlayDown.current) setShowTierEditor(false); }}>
           <div class="modal" style=${{ maxWidth:"760px", maxHeight:"85vh", display:"flex", flexDirection:"column" }}>
             <h3>Tier表の並べ替え</h3>
-            <p>同じ段の中で、左ほど高い評価になるように並べ替えられます（スマホは長押しして移動）。順番は自動保存されます。</p>
-            ${Object.keys(editorPlan.series).length > 0 && html`<p>☆を押すと、同じシリーズの中でその1つだけを載せます。もう一度押すと元に戻ります。</p>`}
+            <p>左ほど高い評価になるように、同じ段の中で並べ替えられます（スマホは長押しして移動）。×で表から外せます。${Object.keys(editorPlan.series).length > 0 && "☆を押すと、同じシリーズの中でその1つだけを載せます。"}</p>
             <div class="fchips" style=${{ marginBottom:"12px" }}>
               <span class="fchip-label">載せる段：</span>
               <button class=${`fchip${tierPicks.length === 0 ? " all-active" : ""}`} aria-pressed=${tierPicks.length === 0}
                 onClick=${() => setTierPicks([])}>すべて</button>
-              ${RATINGS.filter(r => tierAll.some(x => x.rating === r.id)).map(r => {
+              ${RATINGS.filter(r => tierPicks.includes(r.id) || tierAll.some(x => x.rating === r.id)).map(r => {
                 const on = tierPicks.includes(r.id);
                 return html`
                   <button key=${r.id} class="fchip" aria-pressed=${on}
@@ -2318,8 +2335,19 @@ function App() {
                 return list.length > 0 && html`
                   <${TierEditRow} key=${r.id} tier=${r} list=${list} labels=${editorPlan.labels} series=${editorPlan.series}
                     onToggleRep=${x => toggleTierRep(x, editorPlan.series[x.uid])}
+                    onHide=${x => setTierHidden(x, true)}
                     onMove=${(from, to) => moveInTier(list, from, to)} />`;
               })}
+              ${tierHiddenItems.length > 0 && html`
+                <div class="tier-hidden">
+                  <p>Tier表から外した作品（押すと戻ります）</p>
+                  <div class="fchips" style=${{ marginBottom:0 }}>
+                    ${tierHiddenItems.map(x => html`
+                      <button key=${x.id} class="fchip" title=${x.title} aria-label=${`${x.title}をTier表に戻す`}
+                        onClick=${() => setTierHidden(x, false)}>＋ ${x.title}</button>`)}
+                  </div>
+                </div>
+              `}
             </div>
             <div class="modal-btns">
               <button class="btn btn-ghost btn-sm" onClick=${() => setShowTierEditor(false)}>閉じる</button>

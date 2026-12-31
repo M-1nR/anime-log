@@ -4,11 +4,10 @@
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>ANIME LOG</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/htm/3.1.1/htm.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.6/Sortable.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js" integrity="sha512-8Q6Y9XnTbOE+JNvjBQwJ2H8S+UV4uA6hiRykhdtIyDYZ2TprdNmWOUaKdGzOhyr4dCyk287OejbPvwl7lrfqrQ==" crossorigin="anonymous"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js" integrity="sha512-MOCpqoRoisCTwJ8vQQiciZv0qcpROCidek3GTFS6KTk2+y7munJIlKCVkFCYY+p3ErYFXCjmFjnfTTRSC1OHWQ==" crossorigin="anonymous"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/htm/3.1.1/htm.js" integrity="sha512-RilD4H0wcNNxG2GvB+L1LRXCntT0zgRvRLnmGu+e9wWaLKGkPifz3Ozb6+WPsyEkTBLw6zWCwwEjs9JLL1KIHg==" crossorigin="anonymous"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.6/Sortable.min.js" integrity="sha512-csIng5zcB+XpulRUa+ev1zKo7zRNGpEaVfNB9On1no9KYTEY/rLGAEEpvgdw6nim1WdTuihZY1eqZ31K7/fZjw==" crossorigin="anonymous"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&family=Noto+Serif+JP:wght@700&display=swap" rel="stylesheet"/>
 <style>
@@ -714,6 +713,12 @@ function getAddedSeasons(saved) {
 
 // 評価も感想も消した作品の記録。単に保存データから除くと、他の端末やサーバーに残る古い評価が復活するため、消した時刻を残す
 const clearedEntry = (updatedAt) => ({ cleared: true, updatedAt });
+
+// http・httpsのURLだけを通す（javascript: などをリンクにしない）
+function webUrl(url) {
+  try { return /^https?:$/.test(new URL(url).protocol) ? url : null; } catch { return null; }
+}
+
 // 作品に、保存データの評価・感想・順番を反映する
 function restoreItem(item, s) {
   // 手動追加アイテムはsavedの内容を優先（全フィールドを復元、idを保証）
@@ -1002,7 +1007,7 @@ function AnimeCard({ item, index, onChange, currentSeason }) {
           <div class="card-title">${item.title}</div>
           <div class="card-meta">${item.season}</div>
           <div class="card-links">
-            ${item.site    && html`<a class="card-link" href=${item.site} target="_blank" rel="noreferrer">公式</a>`}
+            ${webUrl(item.site) && html`<a class="card-link" href=${webUrl(item.site)} target="_blank" rel="noreferrer">公式</a>`}
             ${item.twitter && html`<a class="card-link" href=${`https://twitter.com/${item.twitter}`} target="_blank" rel="noreferrer">X</a>`}
           </div>
         </div>
@@ -1177,7 +1182,7 @@ async function loadImg(item) {
   }
   // 3. AniList（最終フォールバック）
   if (anilistCache[item.id] === undefined) {
-    anilistCache[item.id] = await fetchAniListImage(item.title);
+    anilistCache[item.id] = await fetchAniListSingle(item);
   }
   const aniUrl = anilistCache[item.id];
   if (aniUrl) {

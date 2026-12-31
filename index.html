@@ -931,8 +931,7 @@ function BackupDialog({ token, currentRated, onRestore, onClose }) {
       <div class="modal" style=${{ maxHeight:"90vh", overflowY:"auto" }} onClick=${e => e.stopPropagation()}>
         <h3>バックアップから戻す</h3>
         ${picked ? html`
-          <p>今の評価済み ${currentRated} 件を、「${backupLabel(picked)}」の ${picked.rated} 件に戻します。感想、Tier表の順番、割合の目安もその時の内容に戻ります。</p>
-          <p>その後に付けた評価や感想は消えますが、今の状態も14日間残るので、この画面からやり直せます。</p>
+          <p>今の評価済み ${currentRated} 件を、「${backupLabel(picked)}」の ${picked.rated} 件に戻します。後からやり直せます。</p>
           <div class="modal-btns">
             <button class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => setPicked(null)}>やめる</button>
             <button class="btn btn-gold btn-sm" disabled=${busy} onClick=${restore}>${busy ? "戻しています…" : "この内容に戻す"}</button>

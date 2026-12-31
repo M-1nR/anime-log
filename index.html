@@ -904,12 +904,13 @@ function RatingGuide({ counts, scope, targets, onSave, onClose }) {
   `;
 }
 
-// バックアップの表示名（毎日の分は「その日の最初の変更前」、戻す直前の分は時刻付き）
+// バックアップの表示名。毎日の分は、その日の最初の変更前に残すので、中身は前の日までの内容
 function backupLabel({ name, at }) {
   const d = new Date(at);
-  if (name.startsWith("restore-")) return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")} に戻す直前`;
-  const [, m, day] = name.split("-").map(Number);
-  return `${m}/${day} の変更前`;
+  if (name.startsWith("restore-")) return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")} に戻す前の内容`;
+  const [y, m, day] = name.split("-").map(Number);
+  const prev = new Date(y, m - 1, day - 1);
+  return `${prev.getMonth() + 1}/${prev.getDate()} までの内容`;
 }
 
 // バックアップを選んで戻す画面。onRestore(backup): 戻せたらtrue
@@ -929,15 +930,15 @@ function BackupDialog({ token, currentRated, onRestore, onClose }) {
   return html`
     <div class="overlay" onClick=${() => { if (!busy) onClose(); }}>
       <div class="modal" style=${{ maxHeight:"90vh", overflowY:"auto" }} onClick=${e => e.stopPropagation()}>
-        <h3>バックアップから戻す</h3>
+        <h3>${picked ? `${backupLabel(picked)}に戻しますか？` : "バックアップから戻す"}</h3>
         ${picked ? html`
-          <p>今の評価済み ${currentRated} 件を、「${backupLabel(picked)}」の ${picked.rated} 件に戻します。後からやり直せます。</p>
+          <p>評価済み ${currentRated}件 → ${picked.rated}件</p>
           <div class="modal-btns">
             <button class="btn btn-ghost btn-sm" disabled=${busy} onClick=${() => setPicked(null)}>やめる</button>
-            <button class="btn btn-gold btn-sm" disabled=${busy} onClick=${restore}>${busy ? "戻しています…" : "この内容に戻す"}</button>
+            <button class="btn btn-gold btn-sm" disabled=${busy} onClick=${restore}>${busy ? "戻しています…" : "戻す"}</button>
           </div>
         ` : html`
-          <p>使った日ごとに、その日の最初の変更前の状態を14日間残しています。</p>
+          <p>過去14日分から選べます。</p>
           ${list === undefined ? html`<p role="status">読み込み中…</p>`
             : list === null ? html`<p role="status">バックアップを読み込めませんでした。時間をおいて開き直してください。</p>`
             : list.length === 0 ? html`<p role="status">まだバックアップはありません。</p>`

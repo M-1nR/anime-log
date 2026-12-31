@@ -188,6 +188,15 @@ input,textarea,select,button{font-family:'Noto Sans JP',sans-serif;}
 .tier-hidden .fchip{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .tier-item-ghost{opacity:.35;}
 .tier-item-drag{box-shadow:0 6px 18px rgba(0,0,0,.4);opacity:.95!important;}
+.guide-row{display:grid;grid-template-columns:34px 1fr 92px 92px;gap:10px;align-items:center;padding:6px 0;font-size:13px;color:var(--text);}
+.guide-row.head{font-size:12px;color:var(--text-sub);}
+.guide-row>:nth-child(n+3){text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.guide-row small{color:var(--text-sub);font-size:11px;}
+.guide-badge{border-radius:6px;text-align:center;font-weight:700;font-size:12px;padding:3px 0;}
+.guide-bar{position:relative;height:12px;border-radius:4px;background:var(--surface2);}
+.guide-bar i{position:absolute;left:0;top:0;bottom:0;border-radius:4px;}
+.guide-bar b{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:var(--text);}
+@media (max-width:600px){.guide-row{grid-template-columns:32px 1fr 76px 76px;gap:6px;font-size:12px;}}
 .modal-btns{display:flex;gap:8px;margin-top:12px;justify-content:flex-end;}
 
 /* スクロールバー */
@@ -220,6 +229,8 @@ const RATINGS = [
   { id:"C",  label:"C",  color:"#60b880", bg:"linear-gradient(135deg,#60b880,#3a9060)", text:"#fff" },
   { id:"D",  label:"D",  color:"#888888", bg:"linear-gradient(135deg,#666,#444)",       text:"#ccc" },
 ];
+// 評価ごとの割合の目安（％、合計100）。1クール40作品なら S+1 / S6 / A+10 / A14 / B6 / C3 / D0 件くらい
+const RATING_TARGETS = {"S+":2.5,"S":15,"A+":25,"A":35,"B":14,"C":7.5,"D":1};
 const RATING_ORDER = {"S+":0,"S":1,"A+":2,"A":3,"B":4,"C":5,"D":6,"":99};
 const SEASON_NAMES = {SPRING:"春",SUMMER:"夏",AUTUMN:"秋",WINTER:"冬"};
 
@@ -763,6 +774,40 @@ function TierEditRow({ tier, list, labels, series, onMove, onToggleRep, onHide }
 
 // 絞り込みボタンに付ける件数（0件は表示しない）
 const Count = ({ n }) => n ? html`<span class="fchip-count">${n}</span>` : null;
+
+// 評価の割合の目安と、今の割合を見比べる画面（counts: { [評価]: 件数 }）
+function RatingGuide({ counts, scope, onClose }) {
+  const total = RATINGS.reduce((n, r) => n + (counts[r.id] ?? 0), 0);
+  const rows = RATINGS.map(r => {
+    const n = counts[r.id] ?? 0, target = RATING_TARGETS[r.id];
+    return { ...r, n, target, pct: total ? n / total * 100 : 0, targetN: Math.round(total * target / 100) };
+  });
+  const max = Math.max(...rows.map(x => Math.max(x.pct, x.target)));
+  const fmt = v => `${Math.round(v * 10) / 10}%`;
+  return html`
+    <div class="overlay" onClick=${onClose}>
+      <div class="modal" style=${{ maxHeight:"90vh", overflowY:"auto" }} onClick=${e => e.stopPropagation()}>
+        <h3>評価の割合の目安</h3>
+        <p>${scope}の評価済み ${total} 件との比較です。棒が今の割合、縦線が目安です。</p>
+        <div class="guide-row head"><span>評価</span><span></span><span>目安</span><span>今</span></div>
+        ${rows.map(x => html`
+          <div key=${x.id} class="guide-row">
+            <span class="guide-badge" style=${{ background: x.bg, color: x.text }}>${x.label}</span>
+            <span class="guide-bar" aria-hidden="true">
+              <i style=${{ width: `${x.pct / max * 100}%`, background: x.color }}></i>
+              <b style=${{ left: `${x.target / max * 100}%` }}></b>
+            </span>
+            <span>${fmt(x.target)}${total > 0 && html` <small>約${x.targetN}件</small>`}</span>
+            <span>${total > 0 ? html`${fmt(x.pct)} <small>${x.n}件</small>` : "―"}</span>
+          </div>
+        `)}
+        <div class="modal-btns">
+          <button class="btn btn-ghost btn-sm" onClick=${onClose}>閉じる</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
 
 function AnimeCard({ item, index, onChange, currentSeason }) {
   if (!item || !item.id) return null; // 不正なitemは描画しない
@@ -1349,6 +1394,7 @@ function App() {
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [previewImages,  setPreviewImages]  = useState(null); // [{name, dataUrl, file}] | null
   const [showTierEditor, setShowTierEditor] = useState(false);
+  const [showRatingGuide, setShowRatingGuide] = useState(false);
   const [tierPicks, setTierPicks] = useState([]); // Tier表に載せる段（空ならすべて）
   const [tierHashtags,   setTierHashtags]   = useState({}); // 並べ替え画面のラベル用 id -> ハッシュタグ
   const tierOverlayDown = useRef(false); // 背景で押し始めたクリックか（ドラッグの終点が背景でも閉じないため）
@@ -2219,6 +2265,7 @@ function App() {
           <button class="fchip"
             style=${filterRating === "unrated" ? { borderColor:"#666", color:"#aaa", background:"#66666620" } : {}}
             onClick=${() => setFilterRating(filterRating === "unrated" ? "all" : "unrated")}>未評価<${Count} n=${ratingCounts.unrated} /></button>
+          <button class="btn btn-ghost btn-sm" onClick=${() => setShowRatingGuide(true)}>割合の目安</button>
         </div>
 
         ${!loading && searchQ.trim() && html`
@@ -2376,6 +2423,11 @@ function App() {
             </div>
           </div>
         </div>
+      `}
+
+      ${showRatingGuide && html`
+        <${RatingGuide} counts=${ratingCounts} onClose=${() => setShowRatingGuide(false)}
+          scope=${(SEASON_FULL_LABEL[season] ?? season) + ({ tv:"・アニメ", movie:"・映画" }[filterMedia] ?? "")} />
       `}
 
       ${previewImages && html`

@@ -220,6 +220,7 @@ const html = htm.bind(React.createElement);
 const GQL        = "https://api.annict.com/graphql";
 const STORAGE_KEY = "animelog_v1";
 const TOKEN_KEY   = "animelog_token";
+const LOGIN_STATE_KEY = "animelog_login_state"; // Annictでのログイン中だけ使う合言葉 { state, at }
 const LOGOUT_KEY  = "animelog_logout"; // 最後にログアウトした印。開いたままの別のタブがログアウトに気づくために使う
 // アクセストークンの入力欄は普段は隠し、Vercelのプレビュー版か、URLに ?debug を付けて開いた時だけ表示する
 const PUBLIC_HOST = "anime-log-m1nr.vercel.app";
@@ -1557,6 +1558,28 @@ async function fetchOgpImage(id) {
   }
 }
 
+// ── ログインの合言葉 ──
+// Annictから戻ってきたログインが、このブラウザで始めたものかを確かめる
+// （細工されたリンクを開いた人が、気づかずに別人のアカウントでログインさせられるのを防ぐ）
+const loginStateError = () => localStorage.getItem(TOKEN_KEY)
+  ? "確認できないログインを止めました。今のアカウントのまま使えます"
+  : "ログインを確認できませんでした。もう一度ログインしてください";
+const LOGIN_STATE_MS = 10 * 60 * 1000;
+function createLoginState() {
+  const state = [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, "0")).join("");
+  localStorage.setItem(LOGIN_STATE_KEY, JSON.stringify({ state, at: Date.now() }));
+  return state;
+}
+// 合言葉が一致し、期限内ならtrue。一致した合言葉は二度と使えないように消す
+function takeLoginState(state) {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(LOGIN_STATE_KEY)); } catch {}
+  if (!saved?.state || saved.state !== state) return false;
+  localStorage.removeItem(LOGIN_STATE_KEY);
+  const age = Date.now() - saved.at;
+  return age >= 0 && age <= LOGIN_STATE_MS;
+}
+
 function App() {
   const [tokenInput, setTokenInput] = useState(() => localStorage.getItem(TOKEN_KEY) || "");
   const [token,      setToken]      = useState("");
@@ -1713,15 +1736,19 @@ function App() {
     const hash = window.location.hash;
     if (hash.startsWith("#annict_token=")) {
       // OAuthログイン成功: フラグメントからトークンを受け取る
-      const tok = decodeURIComponent(hash.slice("#annict_token=".length));
+      const params = new URLSearchParams(hash.slice(1));
       history.replaceState(null, "", window.location.pathname); // URLからトークンを消す
-      tryConnect(tok);
-      return;
+      if (takeLoginState(params.get("state"))) {
+        tryConnect(params.get("annict_token"));
+        return;
+      }
+      // このブラウザで始めたログインではない: トークンは使わず、ログイン済みなら今のアカウントのまま続ける
+      showToast(loginStateError(), "err", 6000);
     }
     if (hash.startsWith("#login_error=")) {
       history.replaceState(null, "", window.location.pathname);
-      showToast("Annictログインに失敗しました", "err");
-      return;
+      if (hash === "#login_error=state") showToast(loginStateError(), "err", 6000);
+      else showToast("Annictログインに失敗しました", "err");
     }
     const saved = localStorage.getItem(TOKEN_KEY);
     if (saved) tryConnect(saved, true);
@@ -2434,6 +2461,7 @@ function App() {
         <div class="token-wrap">
           <label class="field-label">Annictでログイン</label>
           <a class="btn btn-gold" href="/api/login"
+            onClick=${e => { e.currentTarget.href = `/api/login?state=${createLoginState()}`; }}
             style=${{ display:"inline-block", textDecoration:"none", textAlign:"center" }}>
             Annictでログイン
           </a>

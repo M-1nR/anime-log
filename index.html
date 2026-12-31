@@ -217,6 +217,7 @@ const html = htm.bind(React.createElement);
 const GQL        = "https://api.annict.com/graphql";
 const STORAGE_KEY = "animelog_v1";
 const TOKEN_KEY   = "animelog_token";
+const LOGOUT_KEY  = "animelog_logout"; // 最後にログアウトした印。開いたままの別のタブがログアウトに気づくために使う
 // アクセストークンの入力欄は普段は隠し、Vercelのプレビュー版か、URLに ?debug を付けて開いた時だけ表示する
 const PUBLIC_HOST = "anime-log-m1nr.vercel.app";
 const isPreviewHost = host => host.endsWith("-m1nr.vercel.app") && host !== PUBLIC_HOST;
@@ -332,7 +333,7 @@ async function gqlFetch(token, query, vars = {}) {
   return j.data;
 }
 
-const Q_ME = `query{ viewer{ name avatarUrl } }`;
+const Q_ME = `query{ viewer{ id name avatarUrl } }`;
 
 // REST API ヘルパー (画像取得用)
 async function restFetch(token, endpoint, params = {}) {
@@ -443,9 +444,38 @@ function workToItem(w, homeSeason = null) {
   };
 }
 
-function loadSaved() {
-  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); }
+// ブラウザ内の保存データはAnnictアカウントごとに分ける（同じブラウザで別の人がログインしても混ざらないように）
+let savedKey = null; // ログイン中のアカウントの保存場所。ログインしていなければnull
+function readStore(key) {
+  try { return JSON.parse(localStorage.getItem(key) || "{}") ?? {}; }
   catch { return {}; }
+}
+function loadSaved() {
+  return savedKey ? readStore(savedKey) : {};
+}
+function writeSaved(data) {
+  if (savedKey) localStorage.setItem(savedKey, JSON.stringify(data));
+}
+// アカウントの保存場所に切り替える。分ける前の保存データ(STORAGE_KEY)があれば、最初にログインした人のものとして引き継ぐ
+function openSaved(accountId) {
+  savedKey = `${STORAGE_KEY}:${accountId}`;
+  if (localStorage.getItem(STORAGE_KEY) === null) return;
+  writeSaved(mergeByTime(readStore(STORAGE_KEY), loadSaved()));
+  localStorage.removeItem(STORAGE_KEY);
+}
+// 端末とサーバーの保存データを合わせる。双方に同じ作品がある場合は updatedAt が新しい方を採用する
+// （タイムスタンプが無い旧データ同士はローカルを優先＝直近の編集がサーバー未同期でも消えないようにする）
+function mergeByTime(local, server) {
+  const merged = { ...server };
+  for (const id in local) {
+    const l = local[id], s = server[id];
+    merged[id] = (!s || (l?.updatedAt ?? 0) >= (s?.updatedAt ?? 0)) ? l : s;
+  }
+  return merged;
+}
+// 端末の保存データがすべてサーバーに入っているか（サーバーの方が新しいものも「入っている」とみなす）
+function isAllSaved(local, server) {
+  return Object.keys(local).every(id => server[id] && (server[id].updatedAt ?? 0) >= (local[id]?.updatedAt ?? 0));
 }
 // 作品以外の設定。評価と同じ保存データに1件として入れ、updatedAtで端末間の新旧を判定する
 // 形: { ratingTargets: { [評価]: ％ } | null（初期値を使う）, updatedAt }
@@ -1398,8 +1428,11 @@ async function serverLoad(token) {
 }
 
 async function serverSave(token, data) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000); // 応答がないまま後の保存やログアウトが止まるのを防ぐ
   try {
     const r = await fetch("/api/save", {
+      signal: ctrl.signal,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token, data }),
@@ -1407,7 +1440,21 @@ async function serverSave(token, data) {
     return r.ok;
   } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+// 端末の保存データがサーバーに入っていることを確かめ、足りなければ保存する。すべて入っていればtrue
+// 読み込んで合わせてから保存するのは、他の端末で付けた新しい評価を古い内容で上書きしないため
+async function ensureServerHas(token, local) {
+  if (Object.keys(local).length === 0) return true;
+  const server = await serverLoad(token);
+  if (!server) return false;
+  if (isAllSaved(local, server)) return true;
+  if (!await serverSave(token, mergeByTime(local, server))) return false;
+  const after = await serverLoad(token);
+  return !!after && isAllSaved(local, after);
 }
 
 // OGPフォールバック: /api/ogp から画像URLを取得（AniListでも見つからない場合の最終手段）
@@ -1448,7 +1495,7 @@ function App() {
   const [previewImages,  setPreviewImages]  = useState(null); // [{name, dataUrl, file}] | null
   const [showTierEditor, setShowTierEditor] = useState(false);
   const [showRatingGuide, setShowRatingGuide] = useState(false);
-  const [ratingTargets, setRatingTargets] = useState(() => ratingTargetsOf(loadSaved()));
+  const [ratingTargets, setRatingTargets] = useState(RATING_TARGETS);
   const [tierPicks, setTierPicks] = useState([]); // Tier表に載せる段（空ならすべて）
   const [tierHashtags,   setTierHashtags]   = useState({}); // 並べ替え画面のラベル用 id -> ハッシュタグ
   const tierOverlayDown = useRef(false); // 背景で押し始めたクリックか（ドラッグの終点が背景でも閉じないため）
@@ -1460,7 +1507,10 @@ function App() {
   const [toast,   setToast]   = useState(null);
   const toastRef  = useRef(null);
   const tokenRef  = useRef("");        // サーバー保存に使うトークン（空の間はサーバーへ保存しない）
-  const saveTimer = useRef(null);      // サーバー保存のデバウンス用
+  const saveTimer = useRef(null);      // サーバー保存のデバウンス用（待っていなければnull）
+  const saving    = useRef(Promise.resolve()); // 実行中のサーバー保存（ログアウト時に終わるのを待つ）
+  const logoutJob = useRef(Promise.resolve()); // ログアウト後の保存と削除（終わるまで次のログインを待たせる）
+  const logoutMark = useRef(null);     // ログインした時点のLOGOUT_KEY
 
   const showToast = (msg, type = "info", ms = 2800) => {
     if (toastRef.current) clearTimeout(toastRef.current);
@@ -1468,22 +1518,54 @@ function App() {
     toastRef.current = setTimeout(() => setToast(null), ms);
   };
 
+  // 画面をログアウトした状態に戻す（ブラウザ内の保存データには触らない）
+  const endSession = () => {
+    clearTimeout(saveTimer.current); saveTimer.current = null;
+    loadSeq.current++; setLoading(false); // 読み込み中の結果を捨てる
+    tokenRef.current = ""; savedKey = null;
+    setToken(""); setUser(null); setTokenState("idle");
+    setTokenInput(""); setItems({}); setRatingTargets(RATING_TARGETS); setSyncFailed(false);
+    setShowTierEditor(false); setShowRatingGuide(false); setShowAddSearch(false); setShowExportMenu(false); setPreviewImages(null);
+  };
+
+  // 別のタブでログアウトしていたら、このタブも終える（trueを返した時は保存してはいけない）
+  // ログアウトで保存データを消した後にこのタブが保存すると、開いているクールの分だけでサーバーを上書きしてしまうため
+  const endedElsewhere = () => {
+    if (!savedKey || localStorage.getItem(LOGOUT_KEY) === logoutMark.current) return !savedKey;
+    endSession();
+    showToast("別のタブでログアウトしたため、このタブもログアウトしました", "info", 5000);
+    return true;
+  };
+  useEffect(() => {
+    const onStorage = e => { if (e.key === LOGOUT_KEY) endedElsewhere(); };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  const saveToServer = (data) => {
+    const tok = tokenRef.current;
+    if (!tok) return;
+    saving.current = saving.current.then(() => serverSave(tok, data)).then(ok => {
+      // 失敗に気づけないと次回ログイン時に古いサーバーデータで上書きされうるため通知する
+      if (!ok && tokenRef.current === tok) showToast("サーバーへの保存に失敗しました（この端末には保存済み）", "err");
+    });
+  };
+
   // この端末の保存データをサーバーにも保存（ログイン中のみ・2秒デバウンス）
   const queueServerSave = () => {
     if (!tokenRef.current) return;
-    if (saveTimer.current) clearTimeout(saveTimer.current);
+    clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => {
-      serverSave(tokenRef.current, loadSaved()).then(ok => {
-        // 失敗に気づけないと次回ログイン時に古いサーバーデータで上書きされうるため通知する
-        if (!ok) showToast("サーバーへの保存に失敗しました（この端末には保存済み）", "err");
-      });
+      saveTimer.current = null;
+      if (!endedElsewhere()) saveToServer(loadSaved());
     }, 2000);
   };
 
   // 評価の割合の目安を保存（nullなら初期値に戻す）
   const saveRatingTargets = (targets) => {
+    if (endedElsewhere()) return;
     const next = { ...loadSaved(), [SETTINGS_KEY]: { ratingTargets: targets, updatedAt: Date.now() } };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    writeSaved(next);
     setRatingTargets(ratingTargetsOf(next));
     queueServerSave();
     showToast("割合の目安を保存しました", "ok");
@@ -1491,14 +1573,14 @@ function App() {
 
   // Auto-save: 別クールの保存内容は維持しつつ、現在itemsのキーのみ差し替える
   useEffect(() => {
-    if (Object.keys(items).length === 0) return;
+    if (Object.keys(items).length === 0 || endedElsewhere()) return;
     const existing = loadSaved();
     const current  = extractSaveable(items);
     const next = { ...existing };
     for (const id in items) delete next[id];
     Object.assign(next, current);
     // localStorageに保存（オフライン・フォールバック）
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    writeSaved(next);
     queueServerSave();
   }, [items]);
 
@@ -1523,23 +1605,19 @@ function App() {
 
   const tryConnect = async (tok, silent = false) => {
     try {
+      await logoutJob.current;
+      const mark = localStorage.getItem(LOGOUT_KEY);
       const d = await gqlFetch(tok, Q_ME);
       // サーバーから保存データを読み込み、localStorageとマージ
       // 必ずsetTokenより前に行う（setTokenで作品一覧の取得と自動保存が始まるため、
       // 先に始まると評価が空の一覧でサーバーのデータを上書きしてしまう）
-      // 双方に同じ作品のデータがある場合は updatedAt が新しい方を採用する
-      // （タイムスタンプが無い旧データ同士はローカルを優先＝直近の編集がサーバー未同期でも消えないようにする）
       const serverData = await serverLoad(tok);
-      if (serverData && Object.keys(serverData).length > 0) {
-        const local = loadSaved();
-        const merged = { ...serverData };
-        for (const id in local) {
-          const l = local[id], s = serverData[id];
-          merged[id] = (!s || (l?.updatedAt ?? 0) >= (s?.updatedAt ?? 0)) ? l : s;
-        }
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-        setRatingTargets(ratingTargetsOf(merged));
-      }
+      // ここから先はTOKEN_KEYを書き込むまで途中で待たない（別のタブのログアウト処理が、使い始めた保存データを消さないように）
+      if (localStorage.getItem(LOGOUT_KEY) !== mark) { setTokenState("idle"); return; } // 読み込み中に別のタブでログアウトした
+      openSaved(d.viewer.id);
+      logoutMark.current = mark;
+      if (serverData) writeSaved(mergeByTime(loadSaved(), serverData));
+      setRatingTargets(ratingTargetsOf(loadSaved()));
       // 読み込めなかった時はサーバーへ保存しない（中身を知らないまま上書きすると他端末の評価が消えるため）
       tokenRef.current = serverData ? tok : "";
       setToken(tok);
@@ -1560,13 +1638,23 @@ function App() {
 
   const applyToken = () => { if (tokenInput.trim()) tryConnect(tokenInput.trim()); };
 
+  // ログアウト: 評価がサーバーに入っていることを確かめてから、ブラウザ内の保存データを消す
+  // 確かめられなければ本人用の保存場所に残し、次に本人がログインした時にサーバーへ保存する
   const clearToken = () => {
-    setToken(""); setUser(null); setTokenState("idle");
-    loadSeq.current++; setLoading(false); // 読み込み中の結果を捨てる
-    tokenRef.current = "";
-    setTokenInput(""); setItems({});
+    if (endedElsewhere()) return;
+    const tok = token, key = savedKey, data = loadSaved();
+    if (saveTimer.current) saveToServer(data); // 待っている保存があれば今すぐ行う
+    const mark = `${Date.now()}-${Math.random()}`;
+    endSession();
+    localStorage.setItem(LOGOUT_KEY, mark);
     localStorage.removeItem(TOKEN_KEY);
     showToast("ログアウトしました", "info");
+    logoutJob.current = saving.current.then(() => ensureServerHas(tok, data)).then(ok => {
+      // 確かめている間に別のタブでログインした場合や、内容が変わった場合は消さない
+      const unused = localStorage.getItem(LOGOUT_KEY) === mark && localStorage.getItem(TOKEN_KEY) === null;
+      if (ok && unused && JSON.stringify(readStore(key)) === JSON.stringify(data)) localStorage.removeItem(key);
+      if (!ok) showToast("サーバーに保存できていない評価を、この端末に残しました。次にログインした時に保存します", "err", 6000);
+    }).catch(() => {});
   };
 
   // GraphQLレスポンスの作品一覧から表示用のアイテムを作る
@@ -1746,6 +1834,7 @@ function App() {
   // 既に評価・感想が保存済みの作品（別クールで視聴中の続編など）を追加した場合は、
   // 既存データを上書きせず新しい感想スロットを追加して次クール分を入力できるようにする
   const addWorkManually = (w) => {
+    if (endedElsewhere()) return;
     const id = String(w.annictId);
     if (items[id]) { showToast("既にリストにあります", "info"); return; }
     const existing = loadSaved();
@@ -1772,7 +1861,7 @@ function App() {
     };
     // localStorageに即時書き込み（auto-saveのタイミングに依存しない）
     existing[id] = { ratings, comments, slotSeasons, _manual: true, ...item };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(existing));
+    writeSaved(existing);
     setItems(prev => ({ ...prev, [id]: item }));
     showToast(hasPrevData ? `「${w.title}」に新しいクールの感想タブを追加しました` : `「${w.title}」を追加しました`, "ok");
   };
@@ -2413,6 +2502,7 @@ function App() {
               <button class="btn btn-ghost btn-sm" style=${{ color:"var(--err)", borderColor:"rgba(192,57,43,.3)", marginRight:"auto" }}
                 onClick=${() => {
                   if (!confirm("手動追加した作品をリセットしますか？\n（評価・感想はそのまま保持されます）")) return;
+                  if (endedElsewhere()) return;
                   // _manualアイテムをlocalStorageから削除（rating/commentは保持）
                   const saved = loadSaved();
                   const cleaned = {};
@@ -2427,12 +2517,10 @@ function App() {
                       cleaned[id] = saved[id];
                     }
                   }
-                  localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
+                  writeSaved(cleaned);
                   // 一覧が空だと自動保存が動かず次回に復活するため、ここでサーバーにも保存する
-                  clearTimeout(saveTimer.current);
-                  if (tokenRef.current) serverSave(tokenRef.current, cleaned).then(ok => {
-                    if (!ok) showToast("サーバーへの保存に失敗しました（この端末には保存済み）", "err");
-                  });
+                  clearTimeout(saveTimer.current); saveTimer.current = null;
+                  saveToServer(cleaned);
                   closeAddSearch();
                   fetchSeason(token, season); // Annictで見た作品は残るように読み込み直す
                   showToast("手動追加した作品をリセットしました", "ok");

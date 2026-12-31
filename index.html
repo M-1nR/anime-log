@@ -708,19 +708,26 @@ function getAddedSeasons(saved) {
   return null;
 }
 
+// 評価も感想も消した作品の記録。単に保存データから除くと、他の端末やサーバーに残る古い評価が復活するため、消した時刻を残す
+const clearedEntry = (updatedAt) => ({ cleared: true, updatedAt });
+// 作品に、保存データの評価・感想・順番を反映する
+function restoreItem(item, s) {
+  // 手動追加アイテムはsavedの内容を優先（全フィールドを復元、idを保証）
+  if (s._manual) return { ...item, ...s, id: item.id, ...normalizeSlots(s) };
+  // 通常アイテム: 作品情報はAPIの内容を使い、評価・感想・順番のみ復元
+  // updatedAtも引き継ぐ（失うと同期時に端末間の新旧を判定できず、古い評価で上書きされる）
+  const slots = s.cleared
+    ? { ratings: [""], comments: [""], slotSeasons: [homeSeasonKey(item) ?? item.slotSeasons?.[0] ?? null] }
+    : normalizeSlots(s);
+  return { ...item, ...slots, _manual: undefined, addedSeasons: undefined,
+           tierOrder: s.tierOrder, tierHidden: s.tierHidden, updatedAt: s.updatedAt };
+}
+
 function mergeSaved(items, saved, currentSeason) {
   const next = {};
   // APIから取得した作品に評価・感想をマージ
   for (const id in items) {
-    const s = saved[id];
-    if (s?._manual) {
-      // 手動追加アイテムはsavedの内容を優先（全フィールドを復元、idを保証）
-      next[id] = { ...items[id], ...s, id, ...normalizeSlots(s) };
-    } else {
-      // 通常アイテム: 作品情報はAPIの内容を使い、評価・感想・順番のみ復元
-      // updatedAtも引き継ぐ（失うと同期時に端末間の新旧を判定できず、古い評価で上書きされる）
-      next[id] = { ...items[id], ...(s ? { ...normalizeSlots(s), tierOrder: s.tierOrder, tierHidden: s.tierHidden, updatedAt: s.updatedAt } : {}) };
-    }
+    next[id] = saved[id] ? restoreItem(items[id], saved[id]) : items[id];
   }
   // APIにない手動追加アイテムをsavedから復元（idを保証）
   // 追加時のクールを記録したアイテムは、そのクールのいずれかを開いている時だけ復元する
@@ -746,8 +753,10 @@ function extractSaveable(items) {
                   title, season, image, site, twitter, media };
     } else if (hasAnyRating(ratings) || hasAnyComment(comments)) {
       out[id] = { ratings, comments, slotSeasons, tierOrder, tierHidden, updatedAt };
+    } else if (updatedAt) {
+      out[id] = clearedEntry(updatedAt); // 評価や感想を消した
     }
-    // 評価も感想もない通常アイテムは保存しない（削除を効かせる）
+    // 一度も評価や感想を付けていない通常アイテムは保存しない
   }
   return out;
 }
@@ -1427,6 +1436,7 @@ async function serverLoad(token) {
   }
 }
 
+// 成功したら、サーバーにあった「送った内容より新しい作品」を返す（無ければ{}）。失敗したらnull
 async function serverSave(token, data) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 15000); // 応答がないまま後の保存やログアウトが止まるのを防ぐ
@@ -1437,9 +1447,9 @@ async function serverSave(token, data) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token, data }),
     });
-    return r.ok;
+    return r.ok ? (await r.json())?.newer ?? {} : null;
   } catch {
-    return false;
+    return null;
   } finally {
     clearTimeout(timer);
   }
@@ -1542,12 +1552,30 @@ function App() {
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
+  // 他の端末で付けた新しい評価を、この端末の保存データと画面に取り込む
+  const applyNewer = (newer) => {
+    if (Object.keys(newer).length === 0 || endedElsewhere()) return;
+    const saved = mergeByTime(loadSaved(), newer);
+    writeSaved(saved);
+    setRatingTargets(ratingTargetsOf(saved));
+    setItems(prev => {
+      // 保存している間にこの端末で変えた作品は、そのまま残す
+      const ids = Object.keys(newer).filter(id => prev[id] && (newer[id].updatedAt ?? 0) > (prev[id].updatedAt ?? 0));
+      if (ids.length === 0) return prev;
+      const next = { ...prev };
+      ids.forEach(id => { next[id] = restoreItem(prev[id], newer[id]); });
+      return next;
+    });
+  };
+
   const saveToServer = (data) => {
     const tok = tokenRef.current;
     if (!tok) return;
-    saving.current = saving.current.then(() => serverSave(tok, data)).then(ok => {
+    saving.current = saving.current.then(() => serverSave(tok, data)).then(newer => {
+      if (tokenRef.current !== tok) return; // 保存中にログアウトした
+      if (newer) { applyNewer(newer); return; }
       // 失敗に気づけないと次回ログイン時に古いサーバーデータで上書きされうるため通知する
-      if (!ok && tokenRef.current === tok) showToast("サーバーへの保存に失敗しました（この端末には保存済み）", "err");
+      showToast("サーバーへの保存に失敗しました（この端末には保存済み）", "err");
     });
   };
 
@@ -2512,6 +2540,8 @@ function App() {
                       const { comments: cms, ratings: rts, slotSeasons: sls } = normalizeSlots(saved[id]);
                       if (hasAnyRating(rts) || hasAnyComment(cms)) {
                         cleaned[id] = { ratings: rts, comments: cms, slotSeasons: sls, tierOrder: saved[id].tierOrder, tierHidden: saved[id].tierHidden, updatedAt: Date.now() };
+                      } else {
+                        cleaned[id] = clearedEntry(Date.now());
                       }
                     } else {
                       cleaned[id] = saved[id];

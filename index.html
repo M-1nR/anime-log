@@ -192,6 +192,9 @@ input,textarea,select,button{font-family:'Noto Sans JP',sans-serif;}
 .guide-row.head{font-size:12px;color:var(--text-sub);}
 .guide-row>:nth-child(n+3){text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}
 .guide-row small{color:var(--text-sub);font-size:11px;}
+.guide-row input{width:48px;padding:3px 5px;border:1.5px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font-size:16px;text-align:right;}
+.guide-row input:focus{outline:none;border-color:var(--accent);}
+.guide-row input[aria-invalid="true"]{border-color:#c0325a;}
 .guide-badge{border-radius:6px;text-align:center;font-weight:700;font-size:12px;padding:3px 0;}
 .guide-bar{position:relative;height:12px;border-radius:4px;background:var(--surface2);}
 .guide-bar i{position:absolute;left:0;top:0;bottom:0;border-radius:4px;}
@@ -229,7 +232,7 @@ const RATINGS = [
   { id:"C",  label:"C",  color:"#60b880", bg:"linear-gradient(135deg,#60b880,#3a9060)", text:"#fff" },
   { id:"D",  label:"D",  color:"#888888", bg:"linear-gradient(135deg,#666,#444)",       text:"#ccc" },
 ];
-// 評価ごとの割合の目安（％、合計100）。1クール40作品なら S+1 / S6 / A+10 / A14 / B6 / C3 / D0 件くらい
+// 評価ごとの割合の目安の初期値（％、合計100）。1クール40作品なら S+1 / S6 / A+10 / A14 / B6 / C3 / D0 件くらい
 const RATING_TARGETS = {"S+":2.5,"S":15,"A+":25,"A":35,"B":14,"C":7.5,"D":1};
 const RATING_ORDER = {"S+":0,"S":1,"A+":2,"A":3,"B":4,"C":5,"D":6,"":99};
 const SEASON_NAMES = {SPRING:"春",SUMMER:"夏",AUTUMN:"秋",WINTER:"冬"};
@@ -443,6 +446,27 @@ function workToItem(w, homeSeason = null) {
 function loadSaved() {
   try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); }
   catch { return {}; }
+}
+// 作品以外の設定。評価と同じ保存データに1件として入れ、updatedAtで端末間の新旧を判定する
+// 形: { ratingTargets: { [評価]: ％ } | null（初期値を使う）, updatedAt }
+const SETTINGS_KEY = "_settings";
+// 保存データから割合の目安を読む。未設定や壊れた値なら初期値
+function ratingTargetsOf(saved) {
+  const t = saved?.[SETTINGS_KEY]?.ratingTargets;
+  return t && RATINGS.every(r => Number.isFinite(t[r.id]) && t[r.id] >= 0) ? t : RATING_TARGETS;
+}
+// 割合の目安の入力（{ [評価]: 文字列 }）を調べる。％は小数1桁までで、全角の数字も受け付ける
+// 計算の誤差を避けるため、合計は0.1％単位の整数で数える
+function parseTargets(draft) {
+  const targets = {}, invalid = [];
+  let tenths = 0;
+  RATINGS.forEach(r => {
+    const text = String(draft[r.id] ?? "").normalize("NFKC").trim();
+    if (!/^\d{1,3}(\.\d)?$/.test(text) || Number(text) > 100) { invalid.push(r.id); return; }
+    targets[r.id] = Number(text);
+    tenths += Math.round(Number(text) * 10);
+  });
+  return { targets, invalid, total: tenths / 10, ok: invalid.length === 0 && tenths === 1000 };
 }
 // 旧形式(comment: string / rating: string)を新形式(comments/ratings: string[])へ正規化
 // クールごとのスロットとして comments・ratings・slotSeasons(各スロットが属するクール)を同じ長さに揃える
@@ -776,16 +800,26 @@ function TierEditRow({ tier, list, labels, series, onMove, onToggleRep, onHide }
 const Count = ({ n }) => n ? html`<span class="fchip-count">${n}</span>` : null;
 
 // 評価の割合の目安と、今の割合を見比べる画面（counts: { [評価]: 件数 }）
-function RatingGuide({ counts, scope, onClose }) {
+// targets: 割合の目安、onSave(目安): 目安の保存（nullなら初期値に戻す）
+function RatingGuide({ counts, scope, targets, onSave, onClose }) {
+  const [draft, setDraft] = useState(null); // 変更中の入力 { [評価]: 文字列 }。変更中でなければnull
+  const toDraft = t => Object.fromEntries(RATINGS.map(r => [r.id, String(t[r.id])]));
+  const parsed = draft && parseTargets(draft);
   const total = RATINGS.reduce((n, r) => n + (counts[r.id] ?? 0), 0);
   const rows = RATINGS.map(r => {
-    const n = counts[r.id] ?? 0, target = RATING_TARGETS[r.id];
+    const n = counts[r.id] ?? 0, target = (parsed ? parsed.targets[r.id] : targets[r.id]) ?? 0;
     return { ...r, n, target, pct: total ? n / total * 100 : 0, targetN: Math.round(total * target / 100) };
   });
-  const max = Math.max(...rows.map(x => Math.max(x.pct, x.target)));
+  const max = Math.max(...rows.map(x => Math.max(x.pct, x.target))) || 1;
+  const save = () => {
+    if (!parsed.ok) return;
+    const isDefault = RATINGS.every(r => parsed.targets[r.id] === RATING_TARGETS[r.id]);
+    onSave(isDefault ? null : parsed.targets);
+    setDraft(null);
+  };
   const fmt = v => `${Math.round(v * 10) / 10}%`;
   return html`
-    <div class="overlay" onClick=${onClose}>
+    <div class="overlay" onClick=${() => { if (!draft) onClose(); }}>
       <div class="modal" style=${{ maxHeight:"90vh", overflowY:"auto" }} onClick=${e => e.stopPropagation()}>
         <h3>評価の割合の目安</h3>
         <p>${scope}の評価済み ${total} 件との比較です。棒が今の割合、縦線が目安です。</p>
@@ -797,12 +831,31 @@ function RatingGuide({ counts, scope, onClose }) {
               <i style=${{ width: `${x.pct / max * 100}%`, background: x.color }}></i>
               <b style=${{ left: `${x.target / max * 100}%` }}></b>
             </span>
-            <span>${fmt(x.target)}${total > 0 && html` <small>約${x.targetN}件</small>`}</span>
+            ${draft
+              ? html`<span><input inputmode="decimal" aria-label=${`${x.label}の目安（％）`}
+                  aria-invalid=${parsed.invalid.includes(x.id)} value=${draft[x.id]}
+                  onInput=${e => { const v = e.target.value; setDraft(d => ({ ...d, [x.id]: v })); }}
+                  onKeyDown=${e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) save(); }} /> %</span>`
+              : html`<span>${fmt(x.target)}${total > 0 && html` <small>約${x.targetN}件</small>`}</span>`}
             <span>${total > 0 ? html`${fmt(x.pct)} <small>${x.n}件</small>` : "―"}</span>
           </div>
         `)}
-        <div class="modal-btns">
-          <button class="btn btn-ghost btn-sm" onClick=${onClose}>閉じる</button>
+        ${draft && html`
+          <p role="status" style=${{ margin:"8px 0 0", color: parsed.ok ? "var(--text-sub)" : "#c0325a" }}>
+            ${parsed.invalid.length > 0 ? "0〜100の数字を入れてください（小数は1桁まで）"
+              : parsed.ok ? "合計 100%"
+              : `合計 ${parsed.total}%（100%にすると保存できます）`}
+          </p>
+        `}
+        <div class="modal-btns" style=${{ flexWrap:"wrap" }}>
+          ${draft ? html`
+            <button class="btn btn-ghost btn-sm" style=${{ marginRight:"auto" }} onClick=${() => setDraft(toDraft(RATING_TARGETS))}>初期値に戻す</button>
+            <button class="btn btn-ghost btn-sm" onClick=${() => setDraft(null)}>キャンセル</button>
+            <button class="btn btn-gold btn-sm" disabled=${!parsed.ok} onClick=${save}>保存</button>
+          ` : html`
+            <button class="btn btn-ghost btn-sm" onClick=${() => setDraft(toDraft(targets))}>目安を変更</button>
+            <button class="btn btn-ghost btn-sm" onClick=${onClose}>閉じる</button>
+          `}
         </div>
       </div>
     </div>
@@ -1395,6 +1448,7 @@ function App() {
   const [previewImages,  setPreviewImages]  = useState(null); // [{name, dataUrl, file}] | null
   const [showTierEditor, setShowTierEditor] = useState(false);
   const [showRatingGuide, setShowRatingGuide] = useState(false);
+  const [ratingTargets, setRatingTargets] = useState(() => ratingTargetsOf(loadSaved()));
   const [tierPicks, setTierPicks] = useState([]); // Tier表に載せる段（空ならすべて）
   const [tierHashtags,   setTierHashtags]   = useState({}); // 並べ替え画面のラベル用 id -> ハッシュタグ
   const tierOverlayDown = useRef(false); // 背景で押し始めたクリックか（ドラッグの終点が背景でも閉じないため）
@@ -1414,6 +1468,27 @@ function App() {
     toastRef.current = setTimeout(() => setToast(null), ms);
   };
 
+  // この端末の保存データをサーバーにも保存（ログイン中のみ・2秒デバウンス）
+  const queueServerSave = () => {
+    if (!tokenRef.current) return;
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => {
+      serverSave(tokenRef.current, loadSaved()).then(ok => {
+        // 失敗に気づけないと次回ログイン時に古いサーバーデータで上書きされうるため通知する
+        if (!ok) showToast("サーバーへの保存に失敗しました（この端末には保存済み）", "err");
+      });
+    }, 2000);
+  };
+
+  // 評価の割合の目安を保存（nullなら初期値に戻す）
+  const saveRatingTargets = (targets) => {
+    const next = { ...loadSaved(), [SETTINGS_KEY]: { ratingTargets: targets, updatedAt: Date.now() } };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    setRatingTargets(ratingTargetsOf(next));
+    queueServerSave();
+    showToast("割合の目安を保存しました", "ok");
+  };
+
   // Auto-save: 別クールの保存内容は維持しつつ、現在itemsのキーのみ差し替える
   useEffect(() => {
     if (Object.keys(items).length === 0) return;
@@ -1424,16 +1499,7 @@ function App() {
     Object.assign(next, current);
     // localStorageに保存（オフライン・フォールバック）
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    // サーバーにも保存（ログイン中のみ・2秒デバウンス）
-    if (tokenRef.current) {
-      if (saveTimer.current) clearTimeout(saveTimer.current);
-      saveTimer.current = setTimeout(() => {
-        serverSave(tokenRef.current, next).then(ok => {
-          // 失敗に気づけないと次回ログイン時に古いサーバーデータで上書きされうるため通知する
-          if (!ok) showToast("サーバーへの保存に失敗しました（この端末には保存済み）", "err");
-        });
-      }, 2000);
-    }
+    queueServerSave();
   }, [items]);
 
   // Auto-login + OAuthコールバック処理
@@ -1472,6 +1538,7 @@ function App() {
           merged[id] = (!s || (l?.updatedAt ?? 0) >= (s?.updatedAt ?? 0)) ? l : s;
         }
         localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+        setRatingTargets(ratingTargetsOf(merged));
       }
       // 読み込めなかった時はサーバーへ保存しない（中身を知らないまま上書きすると他端末の評価が消えるため）
       tokenRef.current = serverData ? tok : "";
@@ -2426,7 +2493,7 @@ function App() {
       `}
 
       ${showRatingGuide && html`
-        <${RatingGuide} counts=${ratingCounts} onClose=${() => setShowRatingGuide(false)}
+        <${RatingGuide} counts=${ratingCounts} targets=${ratingTargets} onSave=${saveRatingTargets} onClose=${() => setShowRatingGuide(false)}
           scope=${(SEASON_FULL_LABEL[season] ?? season) + ({ tv:"・アニメ", movie:"・映画" }[filterMedia] ?? "")} />
       `}
 

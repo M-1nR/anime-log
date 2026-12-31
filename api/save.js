@@ -1,10 +1,5 @@
-import { Redis } from "@upstash/redis";
 import { verifyToken } from "./_verify.js";
-
-const redis = new Redis({
-  url: process.env.KV_REST_API_URL,
-  token: process.env.KV_REST_API_TOKEN,
-});
+import { redis, dataKey, backupDaily } from "./_store.js";
 
 // 作品ごとに updatedAt が新しい方を残す（同じ・記録なしなら、今送られてきた方）
 // 送られてきた内容で丸ごと上書きすると、開いたままの古い画面からの保存で、他の端末の新しい評価が消えるため
@@ -37,8 +32,11 @@ export default async function handler(req, res) {
 
   try {
     // ユーザーIDをキーに丸ごと保存（@upstash/redis はオブジェクトをJSON化して保存）
-    const key = `animelog:${viewer.id}`;
-    const { merged, newer } = mergeSaved((await redis.get(key)) ?? {}, data);
+    const key = dataKey(viewer.id);
+    const current = (await redis.get(key)) ?? {};
+    // バックアップを作れなくても、評価の保存は続ける
+    await backupDaily(viewer.id, current).catch(e => console.error("backup failed:", e?.message));
+    const { merged, newer } = mergeSaved(current, data);
     await redis.set(key, merged);
     return res.status(200).json({ ok: true, newer });
   } catch (e) {

@@ -60,7 +60,6 @@ export default async function handler(req, res) {
     if (!type) return res.status(415).send("Unsupported image type");
 
     res.setHeader("Content-Type", type);
-    res.setHeader("Access-Control-Allow-Origin", "*");
     // 1日エッジキャッシュで外部サイトへの負荷を抑える
     res.setHeader("Cache-Control", "s-maxage=86400, stale-while-revalidate=604800");
     return res.status(200).send(buf);
